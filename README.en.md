@@ -24,8 +24,14 @@ Sidebar Panel UI · Lock-Safe One-Click Uninstall · Direct In-Sidebar Upstream 
 
 ### What's new in v2.0.0
 
-- Installing from a GitHub repository link now checks the tagged source if the release asset contains only a CLI. When a Track 2 repository changes owners, updating the plugin preserves its install directory and moves its bookmark.
-- For plugins with the same name, the details panel matches local documentation by repository and plugin directory. A custom feed that returns HTTP 410 stays withdrawn when the market reopens offline.
+- **Repeated update prompts for older plugins.** Update All reuses the original installation directory after a rename and skips superseded copies. Four-part versions compare numerically, and Re-sync rejects downgrades.
+- **Branch updates and monorepos.** A tracked branch can deliver a new commit with the same version number. A rollback or deleted branch leaves the installed revision in place. In repositories containing several plugins, the market checks the selected subdirectory for its version and files.
+- **Recovery and local files.** Recovery verifies staged files and backups before writing. Rollback preserves files the user added or edited later. Uninstalling a plugin while an update downloads also prevents the update from reinstalling it.
+- **Plugin identity and repository transfers.** When two feeds reuse an ID, updates follow the installed copy’s repository and subdirectory. After a verified Track 2 repository transfer, the update keeps the original directory and migrates its bookmark.
+- **Update approval.** Individual and batch updates check the capabilities actually added by the archive. A change to the archive, target directory or requested grants requires fresh approval.
+- **GitHub links and offline catalogs.** When a release asset contains only a CLI, installing from a repository link checks the source for the same tag. Custom feeds are cached by URL, and a withdrawn feed stays withdrawn when the market reopens offline.
+
+[Read the selected 2.0.0 fixes and verification results](https://github.com/azwosile/agy-market/releases/tag/v2.0.0)
 
 ### 0. What's New in v1.7.1
 - **Faster, Smoother Track 2 Rendering at Scale**: Discover now renders incrementally in pages of 48 cards (`IntersectionObserver` sentinel auto-append plus a visible Load More button), pairs `.plugin-card` with CSS `content-visibility: auto`, removes per-card `backdrop-filter` / `filter: blur` layers in favor of clean semi-opaque surfaces, uses root event delegation, 150ms debounced search across Discover/Favorites/Installed, and `requestAnimationFrame`-throttled card spotlight tracking.
