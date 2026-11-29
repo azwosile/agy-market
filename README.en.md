@@ -31,7 +31,18 @@ Sidebar Panel UI · Lock-Safe One-Click Uninstall · Direct In-Sidebar Upstream 
 - **Update approval.** Individual and batch updates check the capabilities actually added by the archive. A change to the archive, target directory or requested grants requires fresh approval.
 - **GitHub links and offline catalogs.** When a release asset contains only a CLI, installing from a repository link checks the source for the same tag. Custom feeds are cached by URL, and a withdrawn feed stays withdrawn when the market reopens offline.
 
-[Read the selected 2.0.0 fixes and verification results](https://github.com/azwosile/agy-market/releases/tag/v2.0.0)
+### High-impact failures reproduced before release
+
+| What happened | Behavior in 2.0.0 |
+| --- | --- |
+| Updating Context Mode wrote to a new directory. The old copy stayed at 2.0.0 and triggered an update prompt every time the market opened. | A lone legacy copy upgrades in place. When both copies exist, the market keeps their data and identifies which copy receives updates. |
+| A repository tagged v10.0.0 contained a plugin at 1.0.0. Updating downgraded a local 2.0.0 install to 1.0.0 but recorded 10.0.0 in its receipt. | The updater checks the selected component's manifest version and verifies its installation target before writing. |
+| Running uninstall against an empty `--dest` deleted a parked plugin and user notes from a different configuration. | Uninstall and crash recovery use the original installation location. |
+| On Windows, a release renamed `Runner.js` to `runner.js`. The update reported success after cleanup had deleted the entry point. | Cleanup follows the target volume's case behavior and honors preserved settings across case-only renames. |
+| Recovery accepted a zero-byte entry point. Rollback could restore the old manifest while leaving its bundled dependencies missing. | Recovery verifies staged and backup contents, restores dependencies and retains the journal if required files are missing. |
+| On Ubuntu, extraction changed a program's mode from `0755` to `0644`. Installation succeeded but its MCP process could not start. | Extraction preserves executable permissions. |
+
+[Read the full record of high-impact fixes and release verification](https://github.com/azwosile/agy-market/releases/tag/v2.0.0)
 
 ### 0. What's New in v1.7.1
 - **Faster, Smoother Track 2 Rendering at Scale**: Discover now renders incrementally in pages of 48 cards (`IntersectionObserver` sentinel auto-append plus a visible Load More button), pairs `.plugin-card` with CSS `content-visibility: auto`, removes per-card `backdrop-filter` / `filter: blur` layers in favor of clean semi-opaque surfaces, uses root event delegation, 150ms debounced search across Discover/Favorites/Installed, and `requestAnimationFrame`-throttled card spotlight tracking.
