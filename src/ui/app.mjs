@@ -3440,10 +3440,10 @@ function renderFavoriteButtonHtml({ key, displayName = '', sizeClass = '' }) {
 function renderLogoHtml(iconUrl, name, { sizeClass = '', isSelf = false } = {}) {
   const monogram = String(name || 'P').trim().charAt(0).toUpperCase() || 'P';
   const cls = sizeClass ? `plugin-logo ${sizeClass}` : 'plugin-logo';
-  const inner = iconUrl
-    ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-    : isSelf
-      ? BRAND_LOGO_SVG
+  const inner = isSelf
+    ? BRAND_LOGO_SVG
+    : iconUrl
+      ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
       : `<span aria-hidden="true">${escapeHtml(monogram)}</span>`;
   return `
     <div class="plugin-logo-wrap">
@@ -4188,10 +4188,10 @@ function renderFavoritesShelf() {
                 <div class="fav-shelf-item-left">
                   <div class="fav-mini-logo">
                     ${
-                      iconUrl
-                        ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-                        : isSelf
-                          ? BRAND_LOGO_SVG
+                      isSelf
+                        ? BRAND_LOGO_SVG
+                        : iconUrl
+                          ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
                           : `<span aria-hidden="true">${escapeHtml(monogram)}</span>`
                     }
                   </div>
