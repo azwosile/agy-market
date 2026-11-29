@@ -1,4 +1,5 @@
 html[data-theme="light"] {
+  --m-brand-logo: normal;
   --m-bg-raw: var(--color-background-primary, #f2f5fc);
   --m-surface-raw: var(--color-background-secondary, #ffffff);
   --m-surface-2-raw: var(--color-background-tertiary, #f7f9ff);

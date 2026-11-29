@@ -190,11 +190,14 @@ export async function buildMarketSidecarHtml({ buildSiteDocs = false } = {}) {
     throw new Error(`Missing UI entrypoint: ${appEntry}`);
   }
 
+  const darkLogoPath = join(repoRoot, 'assets', 'logo-dark.png');
   const rawCss = existsSync(cssEntry) ? normalizeLf(readFileSync(cssEntry, 'utf8')) : '';
+  const cssWithLogo = rawCss.replace('../../assets/logo-dark.png', () =>
+    'data:image/png;base64,' + readFileSync(darkLogoPath).toString('base64'));
   const lightTheme = normalizeLf(readFileSync(join(uiDir, 'light-theme.css'), 'utf8')).trim();
   const systemLightTheme = lightTheme.replace('html[data-theme="light"]', ':root:not([data-theme="dark"])');
   const themeCss = `@media (prefers-color-scheme: light) {\n${systemLightTheme}\n}\n\n${lightTheme}`;
-  const safeCss = rawCss.replace('/* MARKET_LIGHT_THEME */', () => themeCss).replace(/<\/style>/gi, '<\\/style>');
+  const safeCss = cssWithLogo.replace('/* MARKET_LIGHT_THEME */', () => themeCss).replace(/<\/style>/gi, '<\\/style>');
 
   let jsBundle = '';
   let bundlerUsed = 'zero-dep-inline';
@@ -254,6 +257,7 @@ export async function buildMarketSidecarHtml({ buildSiteDocs = false } = {}) {
     const siteTemplate = normalizeLf(readFileSync(join(siteDir, 'index.html'), 'utf8'));
     writeFileSync(join(docsDir, 'index.html'), siteTemplate.replaceAll('{{MARKET_VERSION}}', version), 'utf8');
     const logoPngSrc = join(repoRoot, 'assets', 'logo.png');
+    copyFileSync(darkLogoPath, join(docsDir, 'logo-dark.png'));
     if (existsSync(logoPngSrc)) {
       copyFileSync(logoPngSrc, join(docsDir, 'logo.png'));
     }

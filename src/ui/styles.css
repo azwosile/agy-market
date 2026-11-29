@@ -5,6 +5,7 @@
    ========================================================================== */
 
 :root {
+  --m-brand-logo: url("../../assets/logo-dark.png");
   --m-font: var(
     --font-sans,
     'Google Sans Flex',
@@ -401,6 +402,10 @@ body,
   width: 30px;
   height: 30px;
   display: block;
+}
+
+.brand-logo-img {
+  content: var(--m-brand-logo);
 }
 
 .brand-mark .brand-logo-img {
