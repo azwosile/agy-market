@@ -1923,6 +1923,45 @@ test('README inline markup keeps images as alt text and linked badges clickable'
   assert.doesNotMatch(html, /<img|href="https:\/\/img\.example/);
 });
 
+test('README safe HTML rendering parses allowlisted HTML while blocking XSS and preserving placeholders', () => {
+  const md = [
+    '<!-- hidden comment -->',
+    '<div align="center">',
+    '<img src="assets/logo.png" alt="Demo Logo" width="84" onerror="alert(1)" />',
+    '',
+    '# Title with <kbd>Ctrl</kbd>+<kbd>K</kbd>',
+    '</div>',
+    '',
+    '<details open>',
+    '<summary>More details</summary>',
+    '',
+    '- Item with <a href="https://example.com" onclick="evil()">link</a> and <a href="javascript:alert(1)">bad</a>',
+    '- Placeholder `<owner>--<slug>` and bare <dir> stay visible',
+    '- Line<br/>break with <strong>bold</strong> and <sup>2</sup>',
+    '</details>',
+    '',
+    '<script>alert("xss")</script>',
+    '<iframe src="https://evil.example"></iframe>',
+    '```html',
+    '<div align="center"><script>kept-as-code()</script></div>',
+    '```',
+  ].join('\n');
+
+  const html = renderSafeMarkdown(md);
+  assert.match(html, /<div class="md-html-div md-align-center">/);
+  assert.match(html, /<span class="md-img-alt">\[Demo Logo\]<\/span>/);
+  assert.match(html, /<kbd class="md-kbd">Ctrl<\/kbd>/);
+  assert.match(html, /<details class="md-details" open>/);
+  assert.match(html, /<summary class="md-summary">More details<\/summary>/);
+  assert.match(html, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer" class="md-link">link<\/a>/);
+  assert.match(html, /&lt;dir&gt;/);
+  assert.match(html, /<br \/>/);
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.match(html, /<sup>2<\/sup>/);
+  assert.match(html, /&lt;div align=&quot;center&quot;&gt;&lt;script&gt;kept-as-code\(\)&lt;\/script&gt;&lt;\/div&gt;/);
+  assert.doesNotMatch(html, /hidden comment|onerror|onclick|javascript:|<script>|<iframe|<img/i);
+});
+
 test('README lookup distinguishes a failed server from genuinely absent documentation', async () => {
   const ws = makeTempWorkspace();
   try {

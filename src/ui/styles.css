@@ -5381,6 +5381,50 @@ html[data-theme="light"] .fav-btn.is-favorited {
   filter: brightness(1.12);
 }
 
+.md-html-div {
+  margin: 6px 0;
+}
+
+.md-align-center {
+  text-align: center;
+}
+
+.md-align-right {
+  text-align: right;
+}
+
+.md-align-left {
+  text-align: left;
+}
+
+.md-details {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-radius: var(--m-r-sm);
+  border: 1px solid var(--m-hairline);
+  background: var(--m-inset-bg);
+}
+
+.md-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--m-text);
+  user-select: none;
+}
+
+.md-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: var(--m-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--m-text);
+  background: var(--m-inset-bg);
+  border: 1px solid var(--m-hairline-strong);
+  border-radius: 4px;
+  box-shadow: inset 0 -1px 0 var(--m-hairline);
+}
+
 .md-hr {
   border: none;
   border-top: 1px solid var(--m-hairline);

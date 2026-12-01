@@ -73,8 +73,8 @@ agy-market/
 4. **Scrub `ELECTRON_RUN_AS_NODE` Before Spawning External Processes**:
    - Antigravity runs Sidecars using `Antigravity.exe` with `ELECTRON_RUN_AS_NODE=1`, so `process.execPath` inside `main.mjs` points to `Antigravity.exe`!
    - Because Track-1 & Track-2 plugins install from prebuilt tarballs via pure Node `fs`/`zlib`, normal installs spawn **zero child processes**. If any developer tool or diagnostic command spawns an external binary, scrub `ELECTRON_RUN_AS_NODE` from `env` and never invoke `process.execPath` as a generic GUI/CLI runner without explicit flags, or duplicate `Antigravity.exe` IDE windows will pop up.
-5. **Preserve Antigravity's 10-Field `plugin.json` Purity**:
-   - Allowed top-level keys in `plugin.json`: `name`, `displayName`, `description`, `version`, `author`, `homepage`, `repository`, `logo`, `suggestedPrompts`, `disabled`.
+5. **Preserve Antigravity's Official v1 15-Field `plugin.json` Purity**:
+   - Allowed top-level keys in `plugin.json`: `$schema`, `name`, `displayName`, `description`, `version`, `author`, `homepage`, `repository`, `logo`, `suggestedPrompts`, `disabled`, `skills`, `license`, `keywords`, `extensions`.
    - Never write market tracking fields into `plugin.json` (store them in `.agy-market-receipt.json` instead), and never write an `https://` URL into `plugin.json.logo`.
 
 ---
