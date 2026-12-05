@@ -405,7 +405,7 @@ function createInteractiveUiHarness() {
 }
 
 test('v1.7.1 Track 2 timeout & fallback: index.json OK + unverified timeout falls back to alternate URL then local cache with warnings and >4 plugins', async () => {
-  assert.equal(PLUGIN_VERSION, '2.1.0');
+  assert.equal(PLUGIN_VERSION, '2.2.0');
   assert.equal(PRIMARY_FETCH_TIMEOUT_MS, 3500);
   assert.equal(UNVERIFIED_FETCH_TIMEOUT_MS, 20000);
   assert.equal(LOCAL_INVENTORY_CACHE_TTL_MS, 30000);
