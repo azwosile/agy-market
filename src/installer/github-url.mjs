@@ -32,7 +32,12 @@ import {
   SELF_REPO_URL,
   toScopedPluginName,
 } from '../shared/constants.mjs';
-import { resolveAntigravityConfigDir, resolveMarketDataDir } from '../shared/paths.mjs';
+import {
+  resolveAntigravityConfigDir,
+  resolveDisabledPluginsDir,
+  resolveMarketDataDir,
+  resolvePluginsDir,
+} from '../shared/paths.mjs';
 import { defaultProxyFetch } from '../shared/proxy-fetch.mjs';
 import {
   normalizePluginRoot as normalizeStoredPluginRoot,
@@ -89,6 +94,23 @@ export const INSPECT_STAGING_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const PUBLIC_REPO_PROBE_TIMEOUT_MS = 3_000; // 3 seconds
 export const MAX_RULE_FILE_BYTES = 24_000; // Aligned with agy-market-catalog/scripts/lib/constants.mjs:9
 export const INVISIBLE_SMUGGLING_RE = /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069]/u;
+export const SELF_RELEASE_ASSET = 'agy-market.tar.gz';
+export const RELEASE_ASSET_SOURCE_ARCHIVE_STRIP_ENTRIES = Object.freeze(['.github']);
+export const SELF_SOURCE_ARCHIVE_STRIP_ENTRIES = Object.freeze([
+  '.github',
+  '.gitignore',
+  '.gitattributes',
+  'AGENTS.md',
+  'docs',
+  'site',
+  'test',
+  'dist',
+]);
+
+const SAFE_RELEASE_ASSET_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*\.(?:tar\.gz|tgz)$/i;
+const RELEASE_ASSET_URL_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//i;
+const GITHUB_SOURCE_ARCHIVE_URL_RE =
+  /^https:\/\/(?:(?:www\.)?github\.com\/[^/]+\/[^/]+\/archive\/|codeload\.github\.com\/[^/]+\/[^/]+\/(?:legacy\.)?tar\.gz\/)/i;
 
 const DEFAULT_API_TIMEOUT_MS = 8_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -164,6 +186,90 @@ function normalizePluginRoot(rawRoot = '.') {
     .replace(/\/+$/, '');
   if (!s || s === '.') return '.';
   return validateSafeRelPath(s) || '.';
+}
+
+/**
+ * Validates a single-segment `.tar.gz`/`.tgz` GitHub Release asset filename to block path traversal
+ * (`/`, `\`, `..`, control/query/fragment/percent characters). Returns `''` when invalid.
+ */
+export function sanitizeReleaseAssetName(rawAsset) {
+  if (typeof rawAsset !== 'string') return '';
+  const trimmed = rawAsset.trim();
+  if (!trimmed || trimmed.length > 200) return '';
+  if (
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    /[\x00-\x1f<>:"|?*#%\s]/.test(trimmed)
+  ) {
+    return '';
+  }
+  return SAFE_RELEASE_ASSET_RE.test(trimmed) ? trimmed : '';
+}
+
+function isSourceArchiveFallback({ channelUsed = '', tarballUrl = '' } = {}) {
+  if (channelUsed === 'release-asset') return false;
+  const canonical = String(tarballUrl || '').trim();
+  if (RELEASE_ASSET_URL_RE.test(canonical)) return false;
+  return GITHUB_SOURCE_ARCHIVE_URL_RE.test(canonical);
+}
+
+/**
+ * Computes top-level staged entries to strip when a `releaseAsset`-declaring plugin (or `agy-market`
+ * self-update) falls back to a GitHub Source Archive instead of a Release asset.
+ * Always returns `[]` for normal third-party plugins without `releaseAsset` or when a Release asset was fetched.
+ */
+export function resolveSourceArchiveStripEntries({ isSourceArchive = false, releaseAsset = '', isSelf = false } = {}) {
+  if (!isSourceArchive) return [];
+  if (isSelf) return [...SELF_SOURCE_ARCHIVE_STRIP_ENTRIES];
+  if (sanitizeReleaseAssetName(releaseAsset)) return [...RELEASE_ASSET_SOURCE_ARCHIVE_STRIP_ENTRIES];
+  return [];
+}
+
+function filterFilesMapByTopLevelStrip(filesMap, stripEntries = []) {
+  if (!filesMap || !Array.isArray(stripEntries) || stripEntries.length === 0) return filesMap;
+  const stripSet = new Set(stripEntries.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean));
+  if (stripSet.size === 0) return filesMap;
+  const filtered = new Map();
+  for (const [relPath, val] of filesMap.entries()) {
+    const slash = relPath.indexOf('/');
+    const topSeg = (slash === -1 ? relPath : relPath.slice(0, slash)).toLowerCase();
+    if (stripSet.has(topSeg)) continue;
+    filtered.set(relPath, val);
+  }
+  return filtered;
+}
+
+function readInstalledReleaseAsset(pluginDirPath) {
+  if (typeof pluginDirPath !== 'string' || !pluginDirPath.trim()) return '';
+  const companionPath = join(pluginDirPath, 'agy-market.json');
+  if (!existsSync(companionPath)) return '';
+  try {
+    const parsed = parseJsonc(readFileSync(companionPath, 'utf8'));
+    return sanitizeReleaseAssetName(parsed?.releaseAsset);
+  } catch {
+    return '';
+  }
+}
+
+function resolveInstalledPluginDirPath(loc, { configDir = '', pluginsDir = '', dataDir = '' } = {}) {
+  if (typeof loc?.path === 'string' && loc.path.trim()) return loc.path;
+  const dirName = typeof loc?.dir === 'string' ? loc.dir.trim() : '';
+  if (!dirName || dirName === '.' || dirName === '..' || dirName.includes('/') || dirName.includes('\\')) {
+    return '';
+  }
+  const activeRoot = pluginsDir ? resolve(pluginsDir) : configDir ? resolvePluginsDir(configDir) : '';
+  if (activeRoot) {
+    const activePath = join(activeRoot, dirName);
+    if (existsSync(activePath)) return activePath;
+  }
+  if (dataDir) {
+    const parkedPath = join(resolveDisabledPluginsDir(dataDir), dirName);
+    if (existsSync(parkedPath)) return parkedPath;
+  }
+  return '';
 }
 
 /**
@@ -850,7 +956,7 @@ function buildGithubApiHeaders(token = '') {
   return headers;
 }
 
-function pickReleaseTarballAsset(releaseJson) {
+function pickReleaseTarballAsset(releaseJson, preferredAssetName = '') {
   const assets = Array.isArray(releaseJson?.assets) ? releaseJson.assets : [];
   const tarAssets = assets.filter(
     (a) =>
@@ -859,6 +965,23 @@ function pickReleaseTarballAsset(releaseJson) {
       /\.(?:tar\.gz|tgz)$/i.test(String(a.name || a.browser_download_url)),
   );
   if (tarAssets.length === 0) return null;
+
+  const safePreferred = sanitizeReleaseAssetName(preferredAssetName);
+  if (safePreferred) {
+    const lowerPreferred = safePreferred.toLowerCase();
+    const exactMatch =
+      tarAssets.find((a) => String(a.name || '').trim() === safePreferred) ||
+      tarAssets.find((a) => String(a.name || '').trim().toLowerCase() === lowerPreferred) ||
+      tarAssets.find((a) => {
+        const urlBase = String(a.browser_download_url || '').split('?')[0].split('/').pop() || '';
+        try {
+          return decodeURIComponent(urlBase).toLowerCase() === lowerPreferred;
+        } catch {
+          return urlBase.toLowerCase() === lowerPreferred;
+        }
+      });
+    if (exactMatch) return exactMatch;
+  }
 
   const osLabels = {
     darwin: ['darwin', 'macos', 'osx', 'apple'], linux: ['linux'],
@@ -919,6 +1042,20 @@ function dedupeCandidates(candidates) {
     out.push(c);
   }
   return out;
+}
+
+function buildDirectReleaseAssetCandidates(owner, repo, tagName, assetName, { mirrorPrefix = '' } = {}) {
+  const safeAsset = sanitizeReleaseAssetName(assetName);
+  const cleanTag = String(tagName || '').trim();
+  if (!safeAsset || !cleanTag) return [];
+  const o = encodeURIComponent(owner);
+  const r = encodeURIComponent(repo);
+  const t = encodeURIComponent(cleanTag);
+  const a = encodeURIComponent(safeAsset);
+  const assetUrl = `https://github.com/${o}/${r}/releases/download/${t}/${a}`;
+  const list = [];
+  appendMirroredAndDirect(list, assetUrl, { mirrorPrefix, directChannel: 'release-asset' });
+  return dedupeCandidates(list);
 }
 
 function buildTagCandidates(owner, repo, tagName, { mirrorPrefix = '' } = {}) {
@@ -1013,12 +1150,14 @@ export async function resolveGithubArchiveCandidates(
     githubApiBaseUrl = GITHUB_API_BASE_URL,
     timeoutMs = DEFAULT_API_TIMEOUT_MS,
     nowMs = Date.now(),
+    releaseAsset = '',
   } = {},
 ) {
   const activeFetch = resolveEffectiveFetch(fetchImpl);
   const cleanPrefs = sanitizePrefs(prefs);
   const token = cleanPrefs.githubToken;
   const mirrorPrefix = cleanPrefs.githubReleaseMirrorPrefix;
+  const preferredReleaseAsset = sanitizeReleaseAssetName(releaseAsset);
   const authenticated = Boolean(token);
   const apiBase = String(githubApiBaseUrl || GITHUB_API_BASE_URL).replace(/\/+$/, '');
   const { owner, repo, normalizedRepoUrl } = parsed;
@@ -1126,7 +1265,7 @@ export async function resolveGithubArchiveCandidates(
         if (res.status === 200) {
           const rel = await res.json();
           meta.refType = 'release';
-          const asset = pickReleaseTarballAsset(rel);
+          const asset = pickReleaseTarballAsset(rel, preferredReleaseAsset);
           if (asset?.browser_download_url) {
             appendMirroredAndDirect(candidates, asset.browser_download_url, {
               mirrorPrefix,
@@ -1145,10 +1284,16 @@ export async function resolveGithubArchiveCandidates(
           }
         }
       } catch {
-        /* fall through to zero-API tag archive */
+        /* fall through to zero-API release asset / tag archive */
       }
     } else {
       meta.rateLimitedFallback = true;
+    }
+
+    if (preferredReleaseAsset) {
+      candidates.push(
+        ...buildDirectReleaseAssetCandidates(owner, repo, parsed.ref, preferredReleaseAsset, { mirrorPrefix }),
+      );
     }
 
     candidates.push(...buildTagCandidates(owner, repo, parsed.ref, { mirrorPrefix }));
@@ -1225,12 +1370,17 @@ export async function resolveGithubArchiveCandidates(
           meta.gitTag = tagName;
           meta.ref = tagName;
           meta.refType = 'release';
-          const asset = pickReleaseTarballAsset(rel);
+          const asset = pickReleaseTarballAsset(rel, preferredReleaseAsset);
           if (asset?.browser_download_url) {
             appendMirroredAndDirect(candidates, asset.browser_download_url, {
               mirrorPrefix,
               directChannel: 'release-asset',
             });
+          }
+          if (preferredReleaseAsset) {
+            candidates.push(
+              ...buildDirectReleaseAssetCandidates(owner, repo, tagName, preferredReleaseAsset, { mirrorPrefix }),
+            );
           }
           candidates.push(...buildTagCandidates(owner, repo, tagName, { mirrorPrefix }));
         }
@@ -1275,6 +1425,13 @@ export async function resolveGithubArchiveCandidates(
             meta.ref = best.tagName;
             meta.refType = 'tag';
             if (FULL_SHA_RE.test(best.sha)) meta.commitSha = best.sha.toLowerCase();
+            if (preferredReleaseAsset) {
+              candidates.push(
+                ...buildDirectReleaseAssetCandidates(owner, repo, best.tagName, preferredReleaseAsset, {
+                  mirrorPrefix,
+                }),
+              );
+            }
             candidates.push(...buildTagCandidates(owner, repo, best.tagName, { mirrorPrefix }));
           }
         } else if (tagsRes.status === 403 || tagsRes.status === 429) {
@@ -1312,6 +1469,13 @@ export async function resolveGithubArchiveCandidates(
       meta.gitTag = redirectHit.tagName;
       meta.ref = redirectHit.tagName;
       meta.refType = 'release';
+      if (preferredReleaseAsset) {
+        candidates.push(
+          ...buildDirectReleaseAssetCandidates(owner, repo, redirectHit.tagName, preferredReleaseAsset, {
+            mirrorPrefix,
+          }),
+        );
+      }
       candidates.push(...buildTagCandidates(owner, repo, redirectHit.tagName, { mirrorPrefix }));
     } else {
       const gitRefs = await probeGithubGitRefs({ owner, repo, fetchImpl: activeFetch, timeoutMs });
@@ -1324,6 +1488,13 @@ export async function resolveGithubArchiveCandidates(
         meta.refType = 'tag';
         if (FULL_SHA_RE.test(gitRefs.highestSemverTag.commitSha || '')) {
           meta.commitSha = gitRefs.highestSemverTag.commitSha.toLowerCase();
+        }
+        if (preferredReleaseAsset) {
+          candidates.push(
+            ...buildDirectReleaseAssetCandidates(owner, repo, gitRefs.highestSemverTag.tagName, preferredReleaseAsset, {
+              mirrorPrefix,
+            }),
+          );
         }
         candidates.push(...buildTagCandidates(owner, repo, gitRefs.highestSemverTag.tagName, { mirrorPrefix }));
       } else {
@@ -1632,6 +1803,17 @@ function extractCompanionPreservePaths(scopedFiles, allFiles) {
   }
 }
 
+function extractCompanionReleaseAsset(scopedFiles) {
+  const buf = scopedFiles?.get('agy-market.json') || null;
+  if (!buf) return '';
+  try {
+    const parsed = parseJsonc(buf.toString('utf8'));
+    return sanitizeReleaseAssetName(parsed?.releaseAsset);
+  } catch {
+    return '';
+  }
+}
+
 function collectComponentWarnings(components, canonicalName, inventory) {
   const warnings = [];
   const activeInstalled = (inventory?.installed || []).filter(
@@ -1871,6 +2053,8 @@ export async function inspectGithubPluginUrl({
   inspectToken = '',
   requireStagedInspect = false,
   pluginRoot = '',
+  releaseAsset = '',
+  isSelf = false,
   prefs = {},
   configDir = resolveAntigravityConfigDir(),
   pluginsDir = '',
@@ -1914,6 +2098,13 @@ export async function inspectGithubPluginUrl({
     parsed = stageMeta.parsed;
   } else {
     parsed = parseGithubPluginUrl(url);
+    const isOfficialSelfUrl =
+      normalizeRepoUrl(parsed.normalizedRepoUrl) === normalizeRepoUrl(SELF_REPO_URL) &&
+      normalizePluginRoot(explicitRootFromRequest || parsed.pluginRoot || '.') === '.';
+    const effectiveIsSelfForFetch = Boolean(isOfficialSelfUrl);
+    const explicitRequestedReleaseAsset = sanitizeReleaseAssetName(releaseAsset);
+    const requestedReleaseAsset =
+      explicitRequestedReleaseAsset || (effectiveIsSelfForFetch ? SELF_RELEASE_ASSET : '');
     const resolved = await resolveGithubArchiveCandidates(parsed, {
       dataDir,
       prefs: cleanPrefs,
@@ -1921,6 +2112,7 @@ export async function inspectGithubPluginUrl({
       githubApiBaseUrl,
       timeoutMs,
       nowMs,
+      releaseAsset: requestedReleaseAsset,
     });
 
     activeToken = randomUUID();
@@ -2001,6 +2193,8 @@ export async function inspectGithubPluginUrl({
       channelUsed: winningCandidate.channel,
       urlUsed: winningCandidate.url,
       tarballUrl: winningCandidate.canonicalUrl || winningCandidate.url,
+      requestedReleaseAsset: explicitRequestedReleaseAsset,
+      isSelf: effectiveIsSelfForFetch,
       contentDisposition: dlResult.contentDisposition || '',
       parsed: {
         ...parsed,
@@ -2174,11 +2368,35 @@ export async function inspectGithubPluginUrl({
   const prebuiltWarnings = checkPrebuiltWarnings(scopedFiles);
   const readmes = extractPreviewReadmes(scopedFiles, allFiles);
 
+  const isOfficialSelf = Boolean(
+    selectedRoot === '.' &&
+      (syntheticId === SELF_CATALOG_ID ||
+        ((isSelf || stageMeta.isSelf) &&
+          normalizeRepoUrl(effectiveResolution.repoUrl) === normalizeRepoUrl(SELF_REPO_URL))),
+  );
+  const archiveReleaseAsset = extractCompanionReleaseAsset(scopedFiles);
+  const declaredReleaseAsset =
+    sanitizeReleaseAssetName(releaseAsset) ||
+    sanitizeReleaseAssetName(stageMeta.requestedReleaseAsset) ||
+    archiveReleaseAsset ||
+    (isOfficialSelf ? SELF_RELEASE_ASSET : '');
+  const sourceArchiveFallback = isSourceArchiveFallback({
+    channelUsed: stageMeta.channelUsed,
+    tarballUrl: stageMeta.tarballUrl,
+  });
+  const stagedStripEntries = resolveSourceArchiveStripEntries({
+    isSourceArchive: sourceArchiveFallback,
+    releaseAsset: declaredReleaseAsset,
+    isSelf: isOfficialSelf,
+  });
+
   // Extract selected plugin subtree to ephemeral preview dir to reuse `scanLocalPluginComponents` 100%
   const previewDir = join(stagingRootDir, 'preview');
   let components;
   try {
-    writePreviewFilesToDisk(previewDir, scopedFiles, selectedCandidate, cleanManifest, scopedFileSizes);
+    const previewFiles = filterFilesMapByTopLevelStrip(scopedFiles, stagedStripEntries);
+    const previewFileSizes = filterFilesMapByTopLevelStrip(scopedFileSizes, stagedStripEntries);
+    writePreviewFilesToDisk(previewDir, previewFiles, selectedCandidate, cleanManifest, previewFileSizes);
     components = scanLocalPluginComponents(previewDir, canonicalName, cleanManifest.name, null);
   } finally {
     safeRemoveDirBestEffort(previewDir);
@@ -2386,6 +2604,7 @@ export async function inspectGithubPluginUrl({
       resolution: effectiveResolution,
       parsed: stageMeta.parsed,
       allowLegacyRename,
+      stagedStripEntries,
     },
   };
 }
@@ -2398,6 +2617,8 @@ export async function installGithubPlugin({
   inspectToken = '',
   url = '',
   pluginRoot = '',
+  releaseAsset = '',
+  isSelf = false,
   installMode = '', // '' | 'native' | 'isolate' | 'replace'
   replacementKey = '',
   preferredDir = '',
@@ -2427,6 +2648,8 @@ export async function installGithubPlugin({
     inspectToken,
     requireStagedInspect: Boolean(inspectToken) || !url,
     pluginRoot,
+    releaseAsset,
+    isSelf,
     prefs,
     configDir,
     pluginsDir,
@@ -2513,6 +2736,7 @@ export async function installGithubPlugin({
     builtinPluginsDir,
     fetchImpl: activeFetch,
     preverifiedArchivePath: archivePath,
+    stagedStripEntries: inspectRes._internal.stagedStripEntries || [],
     writeOverride,
   }).catch(err => {
     if (!inspectToken) safeRemoveDirBestEffort(stagingRootDir);
@@ -2554,6 +2778,7 @@ export async function resolveAndStageGithubUpdate({
   loc,
   catPlugin = null,
   updateHint = null,
+  releaseAsset = '',
   confirmEscalation = false,
   approvalKey = '',
   resyncVersion = '',
@@ -2675,11 +2900,20 @@ export async function resolveAndStageGithubUpdate({
     targetUrl = `${repoUrl}/archive/refs/heads/${encodePathSegments(preserveTrackBranch)}.tar.gz`;
   }
 
+  const explicitReleaseAsset =
+    sanitizeReleaseAssetName(releaseAsset) || sanitizeReleaseAssetName(updateHint?.releaseAsset);
+  const installedPluginDir = resolveInstalledPluginDirPath(loc, { configDir, pluginsDir, dataDir });
+  const installedReleaseAsset = readInstalledReleaseAsset(installedPluginDir);
+  const resolvedReleaseAsset =
+    explicitReleaseAsset || installedReleaseAsset || (isSelf && pluginRoot === '.' ? SELF_RELEASE_ASSET : '');
+
   const installMode = isSelf ? 'replace' : preservedForceScoped ? 'isolate' : 'native';
 
   const result = await installGithubPlugin({
     url: targetUrl,
     pluginRoot,
+    releaseAsset: resolvedReleaseAsset,
+    isSelf,
     installMode,
     preferredDir: loc?.dir || '',
     confirmEscalation: Boolean(confirmEscalation),

@@ -1,0 +1,34 @@
+# Exclude non-runtime repository & development files from `git archive` (GitHub Source Archive)
+# so Source Archive tarballs align with `scripts/pack-release.mjs` runtime layout.
+/.github export-ignore
+/.github/** export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/.vscode export-ignore
+/.vscode/** export-ignore
+/.tmp export-ignore
+/.tmp/** export-ignore
+/AGENTS.md export-ignore
+/dist export-ignore
+/dist/** export-ignore
+/docs export-ignore
+/docs/** export-ignore
+/site export-ignore
+/site/** export-ignore
+/test export-ignore
+/test/** export-ignore
+node_modules export-ignore
+**/node_modules/** export-ignore
+*.tmp export-ignore
+.gitkeep export-ignore
+.DS_Store export-ignore
+Thumbs.db export-ignore
+
+# Enforce pure LF line endings for byte-purity-checked files across Windows (`core.autocrlf=true`) and POSIX.
+/.gitattributes text eol=lf
+/.github/workflows/*.yml text eol=lf
+/.github/workflows/*.yaml text eol=lf
+/scripts/install.ps1 text eol=lf
+/scripts/install.sh text eol=lf
+/sidecars/market_pane/index.html text eol=lf
+/site/*.html text eol=lf

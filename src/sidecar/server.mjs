@@ -1810,13 +1810,14 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         const updateHint =
           body.updateHint && typeof body.updateHint === 'object'
             ? body.updateHint
-            : body.targetRef || body.repositoryUrl || body.pluginRoot || body.trackBranch || body.updateKind
+            : body.targetRef || body.repositoryUrl || body.pluginRoot || body.trackBranch || body.updateKind || body.releaseAsset
               ? {
                   ...(body.targetRef ? { targetRef: String(body.targetRef) } : {}),
                   ...(body.updateKind ? { updateKind: String(body.updateKind) } : {}),
                   ...(body.trackBranch ? { trackBranch: String(body.trackBranch) } : {}),
                   ...(body.repositoryUrl ? { repositoryUrl: String(body.repositoryUrl) } : {}),
                   ...(body.pluginRoot ? { pluginRoot: String(body.pluginRoot) } : {}),
+                  ...(body.releaseAsset ? { releaseAsset: String(body.releaseAsset) } : {}),
                 }
               : null;
 

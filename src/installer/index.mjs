@@ -19,7 +19,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import {
   applyScopedIsolationRewrite,
   findCatalogEntryForLocal,
@@ -949,6 +949,58 @@ function fixConflictUnderLock({
 }
 
 /**
+ * Safely removes declared top-level repository/CI entries strictly inside a staged plugin root
+ * before capability scanning and target sync. Never dereferences symlinks/junctions and never
+ * touches anything outside `stagingBundleDir`.
+ */
+export function stripStagedTopLevelEntries(stagingBundleDir, stripEntries = []) {
+  if (!stagingBundleDir || !Array.isArray(stripEntries) || stripEntries.length === 0) return [];
+  const absStage = resolve(stagingBundleDir);
+  if (!existsSync(absStage)) return [];
+
+  const stripNames = new Set();
+  for (const raw of stripEntries) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (
+      !trimmed ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('..')
+    ) {
+      continue;
+    }
+    stripNames.add(trimmed.toLowerCase());
+  }
+  if (stripNames.size === 0) return [];
+
+  let entries;
+  try {
+    entries = readdirSync(absStage);
+  } catch {
+    return [];
+  }
+
+  const removed = [];
+  for (const entryName of entries) {
+    if (!stripNames.has(entryName.toLowerCase())) continue;
+    const candidatePath = resolve(absStage, entryName);
+    if (dirname(candidatePath) !== absStage) continue;
+    const lst = lstatSync(candidatePath, { throwIfNoEntry: false });
+    if (!lst) continue;
+    if (lst.isSymbolicLink() || (lst.isDirectory() && isDirectorySymlinkOrJunction(absStage, entryName).isSymlink)) {
+      removeSymlinkOrJunctionOnly(candidatePath);
+    } else {
+      rmSync(candidatePath, { recursive: true, force: true });
+    }
+    removed.push(entryName);
+  }
+  return removed;
+}
+
+/**
  * Installs or updates a catalog `plugin` entry with:
  *   1. Retired binary GC sweep
  *   2. Read-only Preflight Collision Resolution (or `<owner>--<slug>` scoped isolation)
@@ -979,6 +1031,7 @@ export async function installOrUpdateCatalogPlugin({
   builtinPluginsDir = '',
   fetchImpl = defaultProxyFetch,
   preverifiedArchivePath = '',
+  stagedStripEntries = [],
   writeOverride = null,
 }) {
   const activeFetch = resolveEffectiveFetch(fetchImpl);
@@ -1074,6 +1127,10 @@ export async function installOrUpdateCatalogPlugin({
     await extractTarGzStreamToDir(stagingArchivePath, stagingBundleDir, {
       pluginRoot: plugin.repository?.pluginRoot || '.',
     });
+
+    if (Array.isArray(stagedStripEntries) && stagedStripEntries.length > 0) {
+      stripStagedTopLevelEntries(stagingBundleDir, stagedStripEntries);
+    }
 
     const manifestPath = join(stagingBundleDir, 'plugin.json');
     const dotManifestPath = join(stagingBundleDir, '.antigravity-plugin', 'plugin.json');

@@ -34,6 +34,51 @@ export { withLockRetrySync };
 const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const RETIRED_BINARY_RE = /\.old\.\d{10,}$/;
 const NON_CRITICAL_REMNANT_DIR_RE = /(?:^|\/)(?:\.bundle-cache|\.cache|cache|logs|tmp|temp|__pycache__|\.github|docs|test|tests|examples)(?:\/|$)/i;
+const MAX_INLINE_CONFLICT_FILES = 10;
+const REPO_ARCHIVE_FILE_RE = /(?:^|\/)(?:\.github|test|tests)(?:\/|$)|(?:^|\/)(?:\.gitignore|\.gitattributes|AGENTS\.md)$/i;
+
+function createLayoutConflictError(detail, options) {
+  const err = options === undefined
+    ? new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: ${detail}`)
+    : new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: ${detail}`, options);
+  err.code = 'ERR_PLUGIN_LAYOUT_CONFLICT';
+  return err;
+}
+
+function createUnmanagedFileConflictError(conflicts) {
+  const conflictingFiles = [...new Set(
+    [...conflicts]
+      .filter((p) => typeof p === 'string' && p.length > 0)
+      .map((p) => p.replace(/\\/g, '/')),
+  )].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const conflictCount = conflictingFiles.length;
+  const firstConflict = conflictingFiles[0] || '';
+  const shown = conflictingFiles.slice(0, MAX_INLINE_CONFLICT_FILES);
+  const omitted = conflictCount - shown.length;
+  const hasRepoArchiveFiles = conflictingFiles.some((p) => REPO_ARCHIVE_FILE_RE.test(p));
+
+  const prefix = `Cannot overwrite local file "${firstConflict}"`;
+  let summaryPart = '.';
+  if (conflictCount > 1) {
+    const listed = shown.map((p) => `"${p}"`).join(', ');
+    const morePart = omitted > 0 ? `, +${omitted} more` : '';
+    summaryPart = ` (${conflictCount} unmanaged local files conflict: ${listed}${morePart}).`;
+  }
+
+  const ownershipNote = conflictCount === 1
+    ? 'This file is not tracked by the current install receipt (.agy-market-receipt.json), so no files were modified.'
+    : 'These files are not tracked by the current install receipt (.agy-market-receipt.json), so no files were modified.';
+
+  const guidance = hasRepoArchiveFiles
+    ? `Repository/CI files (such as .github/, tests, or repo metadata) suggest the update may have fallen back to a GitHub Source Archive; retry or configure a mirror/proxy to fetch the slim Release asset, or manually review/clean up ${conflictCount === 1 ? 'this unmanaged file' : 'these unmanaged files'} or reinstall.`
+    : `Review, back up, or remove ${conflictCount === 1 ? 'this unmanaged local file' : 'these unmanaged local files'}, then retry or reinstall the plugin.`;
+
+  const err = createLayoutConflictError(`${prefix}${summaryPart} ${ownershipNote} ${guidance}`);
+  err.conflictingFiles = conflictingFiles;
+  err.conflictCount = conflictCount;
+  return err;
+}
 /**
  * Removes a symlink or NTFS junction without traversing into its target directory.
  */
@@ -452,7 +497,7 @@ export function listAllRelFiles(rootDir, { tolerateLockErrors = false, onWarning
       }
 
       if (lst.isSymbolicLink()) {
-        if (!deferredLinks) throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Unexpected symbolic link in source: ' + rel);
+        if (!deferredLinks) throw createLayoutConflictError('Unexpected symbolic link in source: ' + rel);
         deferredLinks.add(rel);
         continue;
       }
@@ -615,14 +660,15 @@ export function syncDirectoryLockSafe({
   const filesToRemove = new Set();
   const dirsToRemove = new Set();
   const createExclusive = new Set();
+  const unmanagedFileConflicts = new Set();
   function requireManaged(rel) {
     if (!prevManagedSet?.has(rel) || isPreserved(rel)) {
-      throw new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: Cannot replace local path "${rel}"`);
+      throw createLayoutConflictError(`Cannot replace local path "${rel}"`);
     }
     filesToRemove.add(rel);
   }
   function planDirectoryRemoval(rel) {
-    if (isPreserved(rel)) throw new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: Preserved directory "${rel}"`);
+    if (isPreserved(rel)) throw createLayoutConflictError(`Preserved directory "${rel}"`);
     for (const entry of readdirSync(join(absDst, rel), { withFileTypes: true })) {
       const child = posix.join(rel, entry.name);
       if (entry.isDirectory() && !entry.isSymbolicLink()) planDirectoryRemoval(child);
@@ -652,9 +698,10 @@ export function syncDirectoryLockSafe({
         if (prevManagedSet && !prevManagedSet.has(actual) && !existingSet.has(actual)) createExclusive.add(rel);
         if (prevManagedSet && existingSet.has(actual) && !prevManagedSet.has(actual) && !isPreserved(actual) && !isPreserved(rel)) {
           if (!recovering || !matchesRecoveryCopy(join(absDst, actual), join(absSrc, rel), recoveryStamps, rel, reuseIdenticalFiles)) {
-            throw new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: Cannot overwrite local file "${actual}"`);
+            unmanagedFileConflicts.add(actual);
+          } else if (reuseIdenticalFiles) {
+            skipCopy.add(rel);
           }
-          if (reuseIdenticalFiles) skipCopy.add(rel);
         }
         incomingSet.add(actual);
         if (actual !== rel && isPreserved(actual)) skipCopy.add(rel);
@@ -663,8 +710,11 @@ export function syncDirectoryLockSafe({
       }
     }
   }
+  if (unmanagedFileConflicts.size > 0) {
+    throw createUnmanagedFileConflictError(unmanagedFileConflicts);
+  }
   if (deferredLinks.has(diskSpelling('.agy-market-receipt.json'))) {
-    throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Expected a regular plugin receipt');
+    throw createLayoutConflictError('Expected a regular plugin receipt');
   }
   beforeWrite?.();
   if (rootLink) removeSymlinkOrJunctionOnly(absDst);
@@ -711,7 +761,7 @@ export function syncDirectoryLockSafe({
       }
     } catch (err) {
       if (createExclusive.has(rel)) {
-        if (err.code === 'EEXIST') throw new Error(`ERR_PLUGIN_LAYOUT_CONFLICT: Local file appeared at "${rel}".`, { cause: err });
+        if (err.code === 'EEXIST') throw createLayoutConflictError(`Local file appeared at "${rel}".`, { cause: err });
         throw err;
       }
       if (LOCK_ERROR_CODES.has(err?.code) && existsSync(dstFile)) {
