@@ -33,6 +33,7 @@ export { withLockRetrySync };
 
 const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const RETIRED_BINARY_RE = /\.old\.\d{10,}$/;
+const NON_CRITICAL_REMNANT_DIR_RE = /(?:^|\/)(?:\.bundle-cache|\.cache|cache|logs|tmp|temp|__pycache__|\.github|docs|test|tests|examples)(?:\/|$)/i;
 /**
  * Removes a symlink or NTFS junction without traversing into its target directory.
  */
@@ -238,15 +239,40 @@ function pruneEmptyRetiredParentDirs(absOldPath, bounds) {
   return removedDirs;
 }
 
-// A failed Windows removal can leave empty directories and registered retired files.
+// A failed Windows removal can leave empty directories, locked/delete-pending
+// subdirectories (EPERM/EBUSY/EACCES), and registered retired files.
 export function isRetiredPluginRemnant(rootDir, dataDir) {
   const retired = new Set(readRetiredBinariesList(dataDir).map(p => resolve(p)));
+  const absRoot = resolve(rootDir);
   function isRemnant(path) {
-    const st = lstatSync(path);
-    if (st.isDirectory()) return readdirSync(path).every(name => isRemnant(join(path, name)));
+    let st;
+    try {
+      st = lstatSync(path);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
+      if (resolve(path) !== absRoot && LOCK_ERROR_CODES.has(err?.code)) return true;
+      return false;
+    }
+    if (st.isDirectory()) {
+      let entries;
+      try {
+        entries = readdirSync(path);
+      } catch (err) {
+        if (err?.code === 'ENOENT') return true;
+        if (resolve(path) !== absRoot && LOCK_ERROR_CODES.has(err?.code)) return true;
+        return false;
+      }
+      return entries.every(name => isRemnant(join(path, name)));
+    }
     return st.isFile() && RETIRED_BINARY_RE.test(path) && retired.has(resolve(path));
   }
-  return lstatSync(rootDir).isDirectory() && isRemnant(rootDir);
+  let rootSt;
+  try {
+    rootSt = lstatSync(rootDir);
+  } catch {
+    return false;
+  }
+  return rootSt.isDirectory() && isRemnant(rootDir);
 }
 
 function isCompletelyEmptyDirTree(dirPath) {
@@ -491,6 +517,7 @@ export function syncDirectoryLockSafe({
   recoveryStamps = null,
   reuseIdenticalFiles = false,
   reserveNewFiles = false,
+  skipUnreadableCacheDirs = false,
   onWarning = null,
 }) {
   const absSrc = resolve(stagingBundleDir);
@@ -532,9 +559,28 @@ export function syncDirectoryLockSafe({
 
   // Enumeration may skip locked runtime data, but cannot prove that an owned
   // obsolete entry disappeared or that a destination is clear below that path.
+  const skippedLockedCacheFiles = new Set();
   for (const [dir, error] of unreadable) {
     const prefix = dir.toLowerCase();
     const overlaps = rel => !prefix || rel.toLowerCase() === prefix || rel.toLowerCase().startsWith(prefix + '/');
+    if (skipUnreadableCacheDirs && prefix) {
+      // Try renaming the Windows delete-pending/locked subdir aside first so all incoming files can still restore cleanly.
+      const absLocked = join(absDst, dir);
+      let movedAside = false;
+      try {
+        renameSync(absLocked, `${absLocked}.old.${nowMs}`);
+        movedAside = true;
+      } catch {
+        /* still locked in place */
+      }
+      if (movedAside) continue;
+      if (NON_CRITICAL_REMNANT_DIR_RE.test(prefix)) {
+        for (const rel of incomingFiles) {
+          if (overlaps(rel)) skippedLockedCacheFiles.add(rel);
+        }
+        continue;
+      }
+    }
     if (incomingFiles.some(overlaps) || [...(prevManagedSet || [])].some(rel => overlaps(rel) && !isPreserved(rel))) {
       throw error;
     }
@@ -562,7 +608,7 @@ export function syncDirectoryLockSafe({
   }
   for (const rel of [...(prevManagedSet || [])]) prevManagedSet.add(diskSpelling(rel));
   const caseRenames = new Map();
-  const skipCopy = new Set();
+  const skipCopy = new Set(skippedLockedCacheFiles);
 
   // Check the entire layout before replacing any prior managed file. A directory
   // may only be collapsed if every file below it belongs to the old package.

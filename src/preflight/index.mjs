@@ -1272,7 +1272,13 @@ export function applyScopedIsolationRewrite(stagingBundleDir, { canonicalName, s
   const oldTokens = [...new Set([oldName, canonicalName].filter(Boolean))];
 
   function walk(dir, relPrefix = '') {
-    for (const st of readdirSync(dir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const st of entries) {
       const entry = st.name;
       if (st.isSymbolicLink() || entry === 'node_modules' || entry === '.git') continue;
       const full = join(dir, entry);

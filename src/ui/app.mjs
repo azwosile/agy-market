@@ -31,7 +31,6 @@ function renderCardVersion(from, to = '', commitDelta = '') {
 }
 
 const SELF_OFFER_DISMISSED_KEY = 'agy-market-self-offer-dismissed';
-const HERO_COLLAPSED_KEY = 'agy-market-hero-collapsed';
 const FAVS_SHELF_COLLAPSED_KEY = 'agy-market-favs-shelf-collapsed';
 const SHOW_IGNORED_CONFLICTS_KEY = 'agy-market-show-ignored-conflicts';
 const SUBMIT_PLUGIN_GUIDE_URL =
@@ -143,7 +142,7 @@ const state = {
   search: '',
   category: 'all',
   sortBy: 'recommended', // 'recommended' | 'stars' | 'updated' | 'name'
-  heroCollapsed: readStorage(HERO_COLLAPSED_KEY, '0') === '1',
+  heroPluginsExpanded: false,
 
   // Favorites state (synced with `prefs.favorites` via `POST /api/favorites`)
   favorites: [],
@@ -156,6 +155,7 @@ const state = {
   installedFilter: 'all', // 'all' | 'enabled' | 'disabled' | 'updatable'
 
   serverState: null,
+  initialUiStamp: '',
   workspaceUris: [],
 
   // Auto update check state (`GET /api/updates?force=0|1`)
@@ -184,6 +184,7 @@ const state = {
   showIgnoredConflicts: readStorage(SHOW_IGNORED_CONFLICTS_KEY, '0') === '1',
   ignoringConflictId: '',
   chipStripScrollLeft: 0,
+  headerNavScrollLeft: 0,
 
   // Dismissible Smart Restart / Reload Banner (shown ONLY after a completed install/update/uninstall/toggle)
   restartBanner: null, // null | { level: 'host-restart'|'reload-pane', operation: 'install'|'update'|'uninstall'|'toggle', plugins: string[], reasons: string[] }
@@ -245,6 +246,7 @@ const prefsLastSeq = Object.create(null);
 let lastForcedUpdatesAt = 0;
 let loadMoreObserver = null;
 let chipStripResizeObserver = null;
+let headerNavResizeObserver = null;
 let lastFiltered = { key: '', pluginsRef: null, totalLen: 0, plugins: null };
 let searchDebounceTimer = null;
 let isComposingSearch = false;
@@ -609,9 +611,9 @@ function renderCategoryTagsHtml(categories = [], { maxCount = 2, clickable = fal
       const accent = CATEGORY_ACCENTS[catId] || CATEGORY_ACCENTS.other;
       const styleAttr = `style="--cat-dot:${accent.a1}"`;
       if (clickable) {
-        return `<button type="button" class="cat-tag-pill is-clickable" ${styleAttr} data-action="category" data-category="${escapeHtml(catId)}" data-stop-card="1" title="${escapeHtml(t(`筛选分类：${label}`, `Filter by ${label}`))}"><span class="cat-tag-dot" aria-hidden="true"></span><span>${escapeHtml(label)}</span></button>`;
+        return `<button type="button" class="cat-tag-pill is-clickable" ${styleAttr} data-action="category" data-category="${escapeHtml(catId)}" data-stop-card="1" title="${escapeHtml(t(`筛选分类：${label}`, `Filter by ${label}`))}"><span class="cat-tag-dot" aria-hidden="true"></span><span class="cat-tag-label">${escapeHtml(label)}</span></button>`;
       }
-      return `<span class="cat-tag-pill" ${styleAttr}><span class="cat-tag-dot" aria-hidden="true"></span><span>${escapeHtml(label)}</span></span>`;
+      return `<span class="cat-tag-pill" ${styleAttr}><span class="cat-tag-dot" aria-hidden="true"></span><span class="cat-tag-label">${escapeHtml(label)}</span></span>`;
     })
     .join('');
 }
@@ -1087,6 +1089,9 @@ function reconcileUpdatesWithServerState() {
 
 function applyServerState(nextState) {
   state.serverState = nextState;
+  if (!state.initialUiStamp && nextState?.plugin?.uiStamp) {
+    state.initialUiStamp = nextState.plugin.uiStamp;
+  }
   state.catalogError = nextState?.catalog?.channelUsed === 'offline-empty' && !nextState.catalog.plugins?.length
     ? t('目录源暂时不可用', 'Catalog sources are unavailable') : '';
   syncFavoritesFromServerState();
@@ -1591,14 +1596,22 @@ async function triggerTogglePlugin(dir, nextEnabled) {
     }
 
     if (res.ok) {
+      const cleanup = res.cleanup || null;
       const label = nextEnabled
         ? t(`已启用插件「${dir}」`, `Enabled "${dir}"`)
-        : t(`已将「${dir}」移入停放仓并禁用`, `Parked & disabled "${dir}"`);
+        : cleanup?.liveCleaned
+          ? t(`已自动关闭「${dir}」的界面/壁纸效果并禁用`, `Auto-closed "${dir}" effects & disabled`)
+          : t(`已将「${dir}」移入停放仓并禁用`, `Parked & disabled "${dir}"`);
       const banner = maybeTriggerRestartBanner({
         ...res, pluginName: dir, pluginDir: dir, operation: nextEnabled ? 'enable' : 'disable',
       });
+      const defaultSubtext = nextEnabled
+        ? ''
+        : cleanup?.autoClosed && !cleanup?.liveCleaned
+          ? t('已写入停用配置；如窗口仍有旧画面残留，按 Ctrl+Shift+P 执行 Reload Window 即可清除', 'Saved disabled config; run Reload Window if an older overlay remains')
+          : t('仍可在已安装列表中重新启用', 'You can re-enable it from Installed');
       showToast(label, {
-        subtext: banner?.reason || (nextEnabled ? '' : t('仍可在已安装列表中重新启用', 'You can re-enable it from Installed')),
+        subtext: banner?.reason || defaultSubtext,
         tone: 'ok',
       });
     } else {
@@ -1858,9 +1871,21 @@ async function checkUpdates(force = false, { silent = true, allowWhileBusy = fal
         const message = count > 0
           ? t(`发现 ${count} 个更新`, `Found ${count} update(s)`)
           : noUpdatesMessage();
-        showToast(count && missed
+        const toastMsg = count && missed
           ? t(`${message}，另有 ${missed} 个插件未能完成检查`, `${message}. Could not check ${missed} other plugin(s).`)
-          : message, { tone: missed ? 'warn' : 'ok' });
+          : message;
+        if (state.updates.rateLimited) {
+          showToast(
+            t('GitHub API 匿名请求已限流', 'GitHub API rate limit reached'),
+            {
+              subtext: t('可在「源与设置」配置 GitHub Token 解除限额', 'Add a GitHub Token in Sources & Settings to lift the limit'),
+              tone: 'warn',
+              durationMs: 10000,
+            },
+          );
+        } else {
+          showToast(toastMsg, { tone: missed ? 'warn' : 'ok' });
+        }
       }
     } else {
       state.updates.loading = false;
@@ -3443,8 +3468,8 @@ function renderLogoHtml(iconUrl, name, { sizeClass = '', isSelf = false } = {}) 
   const inner = isSelf
     ? BRAND_LOGO_SVG
     : iconUrl
-      ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-      : `<span aria-hidden="true">${escapeHtml(monogram)}</span>`;
+      ? `<span class="plugin-monogram" aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" decoding="async" onload="if(this.naturalWidth>0)this.classList.add('is-loaded');else this.remove()" onerror="this.remove()" />`
+      : `<span class="plugin-monogram" aria-hidden="true">${escapeHtml(monogram)}</span>`;
   return `
     <div class="plugin-logo-wrap">
       <div class="${cls}">
@@ -3529,7 +3554,7 @@ function renderToggleSliderHtml({ dir, enabled, canToggle, toggleDisabledReason 
 
   if (isSelf) {
     tooltip = t('当前面板运行中 · 不可在市场面板内停用自身', 'Active panel running — cannot disable self inside pane');
-    labelText = t('当前面板运行中', 'Active Panel');
+    labelText = t('启用', 'Enabled');
   } else if (reason === 'host-disabled') {
     tooltip = t('已在 Antigravity 宿主设置中禁用，请通过宿主插件管理启用', 'Disabled by Antigravity host settings');
     labelText = t('宿主已禁用', 'Host Disabled');
@@ -3548,21 +3573,20 @@ function renderToggleSliderHtml({ dir, enabled, canToggle, toggleDisabledReason 
       type="button"
       role="switch"
       aria-checked="${isOn ? 'true' : 'false'}"
+      aria-label="${escapeHtml(tooltip)}"
       class="prism-toggle ${isOn ? 'is-on' : 'is-off'} ${isLocked ? 'is-locked' : ''} ${isBusy ? 'is-busy' : ''}"
       data-action="toggle-plugin"
       data-dir="${escapeHtml(dir)}"
       data-next-enabled="${isOn ? '0' : '1'}"
       data-stop-card="1"
       ${isLocked || isBusy ? 'disabled aria-disabled="true"' : ''}
-      title="${escapeHtml(tooltip)}"
     >
       <span class="prism-toggle-track" aria-hidden="true">
         <span class="prism-toggle-thumb">
-          ${isBusy ? icon('refresh', 9, 'spin') : '<span class="prism-toggle-thumb-core"></span>'}
+          ${isBusy ? icon('refresh', 9, 'spin') : isLocked ? icon('lock', 10, 'prism-toggle-lock-ico') : '<span class="prism-toggle-thumb-core"></span>'}
         </span>
       </span>
       <span class="prism-toggle-label">
-        ${isLocked && !isBusy ? icon('lock', 10) : ''}
         <span>${escapeHtml(labelText)}</span>
       </span>
     </button>
@@ -3828,7 +3852,6 @@ function renderRestartBanner() {
             <span>${escapeHtml(bannerTitle)}</span>
             ${rn.plugins.length ? `<span class="restart-notice-tags">${rn.plugins.map((n) => `<span class="restart-plugin-chip">${escapeHtml(n)}</span>`).join('')}</span>` : ''}
           </div>
-          <div class="restart-notice-reason">${escapeHtml(rn.reasons.join(' · '))}</div>
           ${
             hasPatchTargets && patchTargets.length > 0
               ? `<div class="restart-patch-actions">
@@ -3906,6 +3929,88 @@ function renderNominationBanner() {
   `;
 }
 
+function renderOverviewInstalledDrawer(installed, activeCount) {
+  const { byId: catById, byDir: catByDir } = getCatalogMaps();
+  const sorted = [...installed].sort((a, b) => {
+    const aOn = a.dir === 'agy-market' || Boolean(a.enabled);
+    const bOn = b.dir === 'agy-market' || Boolean(b.enabled);
+    if (aOn !== bOn) return aOn ? -1 : 1;
+    const aSelf = a.dir === 'agy-market';
+    const bSelf = b.dir === 'agy-market';
+    if (aSelf !== bSelf) return aSelf ? -1 : 1;
+    return String(a.displayName || a.dir || '').localeCompare(String(b.displayName || b.dir || ''), undefined, { sensitivity: 'base' });
+  });
+
+  const rowsHtml = sorted.length
+    ? sorted
+        .map((loc) => {
+          const isSelf = loc.dir === 'agy-market';
+          const catEntry = catalogEntryForInstalled(loc, catById, catByDir);
+          const accent = resolveCardAccent(loc, catEntry);
+          const displayName = loc.displayName || catEntry?.displayName || loc.dir;
+          const isParked = !isSelf && !loc.enabled;
+          const canToggle =
+            loc.canToggle !== undefined
+              ? loc.canToggle
+              : loc.scope === 'global' && !isSelf && !loc.hostDisabled;
+          const toggleDisabledReason =
+            loc.toggleDisabledReason ||
+            (isSelf ? 'self' : loc.hostDisabled ? 'host-disabled' : loc.scope !== 'global' ? loc.scope : '');
+          const verText = loc.version && loc.version !== '0.0.0' && loc.version !== '?' ? formatV(loc.version) : '';
+          const rawCats = catEntry?.taxonomy?.categories || loc?.taxonomy?.categories || [];
+          const fallbackBadges = catEntry?.capabilities?.badges || loc?.capabilities?.badges || [];
+          const resolvedCats = rawCats.length
+            ? rawCats
+            : fallbackBadges.includes('host-enhancement')
+              ? ['ui-themes']
+              : fallbackBadges.includes('mcp-stdio') || fallbackBadges.includes('mcp-remote')
+                ? ['mcp-integrations']
+                : fallbackBadges.includes('sidecar-ui')
+                  ? ['developer-tools']
+                  : fallbackBadges.includes('declarative-only')
+                    ? ['skills-workflows']
+                    : ['other'];
+          const typeTagsHtml = renderCategoryTagsHtml(resolvedCats, { maxCount: 2, clickable: false });
+          const paneBtnHtml = renderOpenPaneButtonHtml({
+            dir: loc.dir,
+            sidecarPane: loc.sidecarPane,
+            enabled: loc.enabled,
+          });
+
+          return `
+            <div class="overview-plugin-item ${isParked ? 'is-parked' : ''}" style="--card-accent:${accent.a1};--card-accent-2:${accent.a2}">
+              <div class="overview-plugin-main" ${localDetailAttrs(loc)}>
+                ${renderLogoHtml(catEntry?.media?.iconUrl, displayName, { sizeClass: 'is-xs', isSelf })}
+                <div class="overview-plugin-text">
+                  <span class="overview-plugin-name">${escapeHtml(displayName)}</span>
+                  ${verText ? `<span class="overview-plugin-ver">${escapeHtml(verText)}</span>` : ''}
+                </div>
+                ${typeTagsHtml ? `<div class="overview-plugin-types">${typeTagsHtml}</div>` : ''}
+              </div>
+              <div class="overview-plugin-actions">
+                ${paneBtnHtml}
+                ${renderToggleSliderHtml({
+                  dir: loc.dir,
+                  enabled: loc.enabled,
+                  canToggle,
+                  toggleDisabledReason,
+                })}
+              </div>
+            </div>
+          `;
+        })
+        .join('')
+    : `<div class="overview-installed-empty">${escapeHtml(t('当前尚未检测到已安装的本地插件。', 'No installed local plugins detected yet.'))}</div>`;
+
+  return `
+    <div class="overview-installed-drawer" aria-label="${escapeHtml(t('当前已有插件', 'Installed plugins'))}">
+      <div class="overview-installed-list">
+        ${rowsHtml}
+      </div>
+    </div>
+  `;
+}
+
 function renderAuroraHeroStrip() {
   const catalogCount = state.serverState?.catalog?.plugins?.length || 0;
   const installed = state.serverState?.installed || [];
@@ -3917,75 +4022,44 @@ function renderAuroraHeroStrip() {
     summary.total === 0
       ? t('无冲突', '0 conflicts')
       : t(`${summary.total} 项冲突`, `${summary.total} Issue${summary.total > 1 ? 's' : ''}`);
-
-  if (state.heroCollapsed) {
-    return `
-      <section class="aurora-hero is-collapsed">
-        <div class="aurora-hero-inner">
-          <div class="aurora-hero-compact-row">
-            <div class="aurora-compact-pills">
-              <span class="aurora-kicker">${icon('sparkle', 11)} ${escapeHtml(t('概览', 'Overview'))}</span>
-              <button type="button" class="compact-stat-chip" data-action="tab" data-tab="discover">${escapeHtml(t(`收录 ${catalogCount}`, `${catalogCount} Catalog`))}</button>
-              <button type="button" class="compact-stat-chip" data-action="tab" data-tab="installed">${escapeHtml(t(`运行 ${activeCount}/${installed.length}`, `${activeCount}/${installed.length} Active`))}</button>
-              ${updatesCount > 0 ? `<button type="button" class="compact-stat-chip" data-action="tab" data-tab="installed" style="color:var(--m-sky);border-color:var(--m-sky-border)">${escapeHtml(t(`可更新 ${updatesCount}`, `${updatesCount} Updates`))}</button>` : ''}
-              <button type="button" class="compact-stat-chip" data-action="tab" data-tab="conflicts" style="color:${summary.critical > 0 ? 'var(--m-danger)' : summary.total > 0 ? 'var(--m-warn)' : 'var(--m-ok)'}">${escapeHtml(conflictVal)}</button>
-            </div>
-            <button type="button" class="hero-collapse-btn" data-action="toggle-hero" title="${escapeHtml(t('展开概览栏', 'Expand overview'))}">
-              ${icon('chevronDown', 12)} <span>${escapeHtml(t('展开', 'Expand'))}</span>
-            </button>
-          </div>
-        </div>
-      </section>
-    `;
-  }
+  const expanded = Boolean(state.heroPluginsExpanded);
 
   return `
-    <section class="aurora-hero">
-      <div class="aurora-hero-inner">
-        <div class="aurora-hero-top">
-          <div class="aurora-hero-brand">
-            <span class="aurora-kicker">${icon('sparkle', 11)} ${escapeHtml(t('AGY MARKET · 社区插件目录', 'AGY MARKET · COMMUNITY PLUGINS'))}</span>
-            <h1 class="aurora-hero-title">${escapeHtml(t('浏览、安装与管理 Antigravity 插件', 'Browse, install, and manage Antigravity plugins'))}</h1>
-          </div>
-          <button type="button" class="hero-collapse-btn" data-action="toggle-hero" title="${escapeHtml(t('收起概览栏', 'Collapse overview'))}">
-            ${icon('chevronUp', 12)} <span>${escapeHtml(t('收起', 'Compact'))}</span>
+    <section class="aurora-hero" aria-label="${escapeHtml(t('工作区概览', 'Workspace Overview'))}">
+      <div class="overview-strip">
+        <div class="overview-items">
+          <button type="button" class="overview-item tone-indigo" data-action="tab" data-tab="discover">
+            <span class="overview-dot"></span>
+            <span class="overview-label">${escapeHtml(t('已收录', 'Catalog'))}</span>
+            <span class="overview-val">${catalogCount}</span>
+          </button>
+          <button type="button" class="overview-item tone-emerald" data-action="tab" data-tab="installed">
+            <span class="overview-dot"></span>
+            <span class="overview-label">${escapeHtml(t('运行中', 'Running'))}</span>
+            <span class="overview-val">${activeCount} / ${installed.length}</span>
+          </button>
+          <button type="button" class="overview-item ${updatesCount > 0 ? 'tone-sky' : ''}" data-action="tab" data-tab="installed">
+            <span class="overview-dot"></span>
+            <span class="overview-label">${escapeHtml(t('可更新', 'Updates'))}</span>
+            <span class="overview-val">${updatesCount}</span>
+          </button>
+          <button type="button" class="overview-item ${conflictTone}" data-action="tab" data-tab="conflicts">
+            <span class="overview-dot"></span>
+            <span class="overview-label">${escapeHtml(t('本地冲突', 'Conflicts'))}</span>
+            <span class="overview-val">${escapeHtml(conflictVal)}</span>
           </button>
         </div>
-
-        <div class="hero-stats-row">
-          <button type="button" class="hero-stat-pill tone-indigo" data-action="tab" data-tab="discover">
-            <div class="hero-stat-meta">
-              <span class="hero-stat-label">${escapeHtml(t('已收录插件', 'Catalog Plugins'))}</span>
-              <span class="hero-stat-val">${catalogCount}</span>
-            </div>
-            <span class="hero-stat-ico">${icon('compass', 15)}</span>
-          </button>
-
-          <button type="button" class="hero-stat-pill tone-emerald" data-action="tab" data-tab="installed">
-            <div class="hero-stat-meta">
-              <span class="hero-stat-label">${escapeHtml(t('运行中', 'Running'))}</span>
-              <span class="hero-stat-val">${activeCount} / ${installed.length}</span>
-            </div>
-            <span class="hero-stat-ico">${icon('package', 15)}</span>
-          </button>
-
-          <button type="button" class="hero-stat-pill tone-sky" data-action="tab" data-tab="installed">
-            <div class="hero-stat-meta">
-              <span class="hero-stat-label">${escapeHtml(t('可更新', 'Updates'))}</span>
-              <span class="hero-stat-val">${updatesCount}</span>
-            </div>
-            <span class="hero-stat-ico">${icon('update', 15)}</span>
-          </button>
-
-          <button type="button" class="hero-stat-pill ${conflictTone}" data-action="tab" data-tab="conflicts">
-            <div class="hero-stat-meta">
-              <span class="hero-stat-label">${escapeHtml(t('本地冲突', 'Conflicts'))}</span>
-              <span class="hero-stat-val">${escapeHtml(conflictVal)}</span>
-            </div>
-            <span class="hero-stat-ico">${icon(summary.total === 0 ? 'shieldCheck' : 'shieldAlert', 15)}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          class="hero-collapse-btn${expanded ? ' is-expanded' : ''}"
+          data-action="toggle-hero-plugins"
+          aria-expanded="${expanded ? 'true' : 'false'}"
+          aria-label="${escapeHtml(expanded ? t('收起当前已有插件列表', 'Hide installed plugins') : t('展开当前已有插件列表', 'Show installed plugins'))}"
+        >
+          ${icon(expanded ? 'chevronUp' : 'chevronDown', 13)}
+        </button>
       </div>
+      ${expanded ? renderOverviewInstalledDrawer(installed, activeCount) : ''}
     </section>
   `;
 }
@@ -4052,16 +4126,30 @@ function favoriteDisplayName(entry) {
 
 function renderSavedFavorite(entry) {
   const { key, source, displayName } = entry;
-  return `<div class="fav-shelf-item saved-favorite">
-    <div class="fav-shelf-copy">
-      <span class="fav-shelf-name">${escapeHtml(displayName)}</span>
-      <span class="fav-shelf-meta">${escapeHtml(source.repositoryUrl || t('当前目录中找不到此插件', 'Unavailable in the current catalog'))}</span>
+  const accent = CATEGORY_ACCENTS.other;
+  const monogram = String(displayName || 'P').trim().charAt(0).toUpperCase() || 'P';
+  return `<article class="plugin-card saved-favorite" style="--card-accent:${accent.a1};--card-accent-2:${accent.a2}">
+    <div class="card-head">
+      <div class="plugin-logo-wrap"><div class="plugin-logo"><span class="plugin-monogram" aria-hidden="true">${escapeHtml(monogram)}</span></div></div>
+      <div class="card-title-wrap">
+        <div class="card-title-row">
+          <span class="card-title-text" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
+          <div class="card-title-right">
+            ${renderFavoriteButtonHtml({ key, displayName })}
+          </div>
+        </div>
+        <div class="card-meta">
+          <span class="card-slug" title="${escapeHtml(source.repositoryUrl || key)}">${escapeHtml(source.repositoryUrl || t('当前目录中找不到此插件', 'Unavailable in the current catalog'))}</span>
+        </div>
+      </div>
     </div>
-    <div class="fav-shelf-item-right">
-      ${source.repositoryUrl ? `<button class="btn btn-sm" data-action="inspect-favorite" data-key="${escapeHtml(key)}">${escapeHtml(t('预检安装', 'Review install'))}</button>` : ''}
-      ${renderFavoriteButtonHtml({ key, displayName, sizeClass: 'is-mini' })}
+    <div class="card-dock">
+      <div class="dock-left"></div>
+      <div class="dock-right">
+        ${source.repositoryUrl ? `<button type="button" class="btn btn-primary btn-sm" data-action="inspect-favorite" data-key="${escapeHtml(key)}">${escapeHtml(t('预检安装', 'Review install'))}</button>` : ''}
+      </div>
     </div>
-  </div>`;
+  </article>`;
 }
 
 function renderFavoritesShelf() {
@@ -4191,8 +4279,8 @@ function renderFavoritesShelf() {
                       isSelf
                         ? BRAND_LOGO_SVG
                         : iconUrl
-                          ? `<span aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />`
-                          : `<span aria-hidden="true">${escapeHtml(monogram)}</span>`
+                          ? `<span class="plugin-monogram" aria-hidden="true">${escapeHtml(monogram)}</span><img src="${escapeHtml(iconUrl)}" alt="" loading="lazy" decoding="async" onload="if(this.naturalWidth>0)this.classList.add('is-loaded');else this.remove()" onerror="this.remove()" />`
+                          : `<span class="plugin-monogram" aria-hidden="true">${escapeHtml(monogram)}</span>`
                     }
                   </div>
                   <div class="fav-shelf-copy">
@@ -4468,6 +4556,62 @@ function setupLoadMoreObserver() {
   loadMoreObserver.observe(sentinel);
 }
 
+function syncHeaderNavOverflow() {
+  const wrap = document.getElementById?.('header-nav-wrap');
+  const strip = document.getElementById?.('header-nav-strip');
+  if (!wrap || !strip || !wrap.classList) return;
+  const scrollWidth = Number(strip.scrollWidth || 0);
+  const wrapWidth = Number(wrap.clientWidth || 0);
+  const wasOverflow = wrap.classList.contains('has-overflow');
+  // Hysteresis prevents flicker at exact zoom boundaries: turn on if items exceed wrap width,
+  // turn off only once items cleanly fit the full wrap width again.
+  const canScroll = wasOverflow ? scrollWidth > wrapWidth - 2 : scrollWidth > wrapWidth + 2;
+  wrap.classList.toggle('has-overflow', canScroll);
+  const clientWidth = Number(strip.clientWidth || 0);
+  const maxScroll = Math.max(0, scrollWidth - clientWidth);
+  if (!canScroll && strip.scrollLeft > 0) {
+    strip.scrollLeft = 0;
+    state.headerNavScrollLeft = 0;
+  }
+  const scrollLeft = Number(strip.scrollLeft || 0);
+  const canLeft = canScroll && scrollLeft > 2;
+  const canRight = canScroll && maxScroll > 2 && scrollLeft < maxScroll - 2;
+  wrap.classList.toggle('can-scroll-left', canLeft);
+  wrap.classList.toggle('can-scroll-right', canRight);
+}
+
+function setupHeaderNavScrollControls() {
+  if (headerNavResizeObserver) {
+    headerNavResizeObserver.disconnect();
+    headerNavResizeObserver = null;
+  }
+  const wrap = document.getElementById?.('header-nav-wrap');
+  const strip = document.getElementById?.('header-nav-strip');
+  if (!strip) return;
+  syncHeaderNavOverflow();
+  if (state.headerNavScrollLeft > 0) {
+    strip.scrollLeft = state.headerNavScrollLeft;
+    syncHeaderNavOverflow();
+  }
+  if (typeof strip.addEventListener === 'function') {
+    strip.addEventListener(
+      'scroll',
+      () => {
+        state.headerNavScrollLeft = strip.scrollLeft || 0;
+        syncHeaderNavOverflow();
+      },
+      { passive: true },
+    );
+  }
+  if (typeof ResizeObserver === 'function') {
+    headerNavResizeObserver = new ResizeObserver(() => {
+      syncHeaderNavOverflow();
+    });
+    headerNavResizeObserver.observe(strip);
+    if (wrap) headerNavResizeObserver.observe(wrap);
+  }
+}
+
 function syncChipStripOverflow() {
   const wrap = document.getElementById?.('discover-chip-wrap');
   const strip = document.getElementById?.('discover-chip-strip');
@@ -4557,6 +4701,8 @@ function renderDiscoverView() {
   );
 
   return `
+    ${renderAuroraHeroStrip()}
+
     <div class="filter-bar">
       <div class="filter-row-top">
         <div class="search-box">
@@ -4614,7 +4760,6 @@ function renderDiscoverView() {
         <div class="empty-sub">${escapeHtml(state.catalogError)}</div>
         <button type="button" class="btn btn-sm" data-action="retry-catalog"${state.loading ? ' disabled' : ''}>${escapeHtml(t('重新加载目录', 'Retry catalog'))}</button>
       </div>` : ''}
-      ${renderAuroraHeroStrip()}
 
       ${
         state.batchUpdating || installableUpds.length > 0
@@ -4637,8 +4782,6 @@ function renderDiscoverView() {
             </div>`
           : ''
       }
-
-      ${renderFavoritesShelf()}
 
       ${
         state.loading && !plugins.length
@@ -4725,6 +4868,8 @@ function renderFavoritesView() {
   }
 
   return `
+    ${renderAuroraHeroStrip()}
+
     <div class="filter-bar">
       <div class="filter-row-top">
         <div class="search-box">
@@ -4758,7 +4903,7 @@ function renderFavoritesView() {
           ? `<div class="empty-state">
               <div class="empty-icon" style="background:var(--m-warn-soft);border-color:var(--m-warn-border);color:var(--m-warn)">${icon('starFilled', 22)}</div>
               <div class="empty-title">${escapeHtml(t('还没有收藏的插件', 'No favorited plugins yet'))}</div>
-              <div class="empty-sub">${escapeHtml(t('点击任意插件卡片或详情页右上角的 ☆ 即可收藏，收藏后的插件将同时置顶在「探索」页收藏栏与本页面中。', 'Click ☆ on any plugin card or detail drawer to star it. Favorites also appear pinned on top of Discover.'))}</div>
+              <div class="empty-sub">${escapeHtml(t('点击任意插件卡片或详情页右上角的 ☆ 即可收藏，随时在此集中查看与管理。', 'Click ☆ on any plugin card or detail drawer to star it and manage your favorites here.'))}</div>
               <button type="button" class="btn btn-primary btn-sm" data-action="tab" data-tab="discover">${icon('compass', 12)} ${escapeHtml(t('去探索插件市场', 'Browse Discover'))}</button>
             </div>`
           : filtered.length === 0
@@ -4913,7 +5058,7 @@ function installedUpdateNotice(loc) {
 
 function renderInstalledUpdateNotice(notice, dir) {
   if (state.updates.unavailableDirs?.includes(dir)) {
-    return `<button type="button" class="btn btn-sm update-notice" data-action="check-updates" title="${escapeHtml(notice)}"${isUpdateActionLocked() ? ' disabled' : ''}>${escapeHtml(t('检查未完成 · 重试', 'Check incomplete · Retry'))}</button>`;
+    return '';
   }
   return `<span class="state-pill is-external update-notice">${escapeHtml(notice)}</span>`;
 }
@@ -5149,6 +5294,8 @@ function renderInstalledView() {
   ];
 
   return `
+    ${renderAuroraHeroStrip()}
+
     <div class="filter-bar">
       <div class="filter-row-top">
         <div class="search-box">
@@ -5227,15 +5374,6 @@ function renderInstalledView() {
         </div>
 
         ${state.batchUpdating || state.updates.loading ? `<div class="progress-track"><div class="progress-fill"></div></div>` : ''}
-
-        ${
-          state.updates.rateLimited
-            ? `<div class="notice-strip">
-                <span>${icon('alertCircle', 13)} ${escapeHtml(t('GitHub API 匿名请求已限流，可在「源与设置」配置 GitHub Token 解除限额。', 'GitHub API rate limit reached. Add an optional GitHub Token in Sources & Settings.'))}</span>
-                <button type="button" class="btn btn-sm" data-action="goto-token">${escapeHtml(t('去配置', 'Configure'))}</button>
-              </div>`
-            : ''
-        }
 
         ${renderBatchResultsPanel()}
       </section>
@@ -5523,7 +5661,6 @@ function renderConflictsView() {
                 ? `<div class="empty-state" style="border-color:var(--m-ok-border)">
                      <div class="empty-icon" style="background:var(--m-ok-soft);border-color:var(--m-ok-border);color:var(--m-ok)">${icon('shieldCheck', 22)}</div>
                      <div class="empty-title">${escapeHtml(t(`所有 ${ignoredItems.length} 项检测到的冲突均已忽略`, `All ${ignoredItems.length} detected conflict(s) are ignored`))}</div>
-                     <div class="empty-sub">${escapeHtml(t('所有检测到的冲突均已忽略，可开启上方「显示已忽略」控件查看或恢复。', 'All detected conflicts are currently ignored. Enable "Show Ignored" above to view or restore them.'))}</div>
                    </div>`
                 : `<div class="empty-state" style="border-color:var(--m-ok-border)">
                      <div class="empty-icon" style="background:var(--m-ok-soft);border-color:var(--m-ok-border);color:var(--m-ok)">${icon('shieldCheck', 22)}</div>
@@ -7014,7 +7151,7 @@ function render() {
         return Boolean(fromV && toV && fromV !== '?' && toV !== '?' && isNewerVersion(toV, fromV));
       })(),
   );
-  const showInstalledDot = updatesCount > 0 || showSelfOffer;
+  const showInstalledDot = showSelfOffer && updatesCount === 0;
 
   const conflictBadgeHtml =
     conflictSummary.total > 0
@@ -7035,73 +7172,75 @@ function render() {
           <div class="brand-mark">${BRAND_LOGO_SVG}</div>
           <div class="brand-copy">
             <span class="brand-title">AGY Market</span>
-            <span class="brand-meta-pill" title="${escapeHtml(channelLabel ? `${t('目录通道', 'Channel')}: ${channelLabel}` : t('Sidebar 侧边栏', 'Sidebar Panel'))}">
+            <span class="brand-meta-pill">
               <span class="status-dot ${state.updates.rateLimited ? 'is-warn' : state.updates.loading ? 'is-pulse' : ''}"></span>
               <span>${escapeHtml(formatV(clientVer))}</span>
             </span>
+            <button type="button" class="lang-pill-btn" data-action="toggle-locale" aria-label="${escapeHtml(t('切换界面语言与中文文档', 'Switch Language'))}">${curLocale === 'en' ? '中' : 'EN'}</button>
+            <button type="button" class="refresh-pill-btn" data-action="refresh"${isUpdateActionLocked() ? ' disabled aria-disabled="true"' : ''} aria-label="${escapeHtml(t('刷新', 'Refresh'))}">
+              ${icon('refresh', 12, state.loading || state.updates.loading ? 'spin' : '')}
+            </button>
+            ${
+              hasDismissedSelfUpdate
+                ? `<button type="button" class="lang-pill-btn has-alert" data-action="restore-self-banner" title="${escapeHtml(t('AGY Market 有新版本可用', 'AGY Market update available'))}">${icon('sparkle', 11)} <span>${escapeHtml(formatV(state.updates.selfUpdate.latestVersion))}</span></button>`
+                : ''
+            }
           </div>
         </div>
 
-        <nav class="segmented-nav" role="tablist" aria-label="${escapeHtml(t('主导航', 'Main navigation'))}">
-          <button type="button" class="nav-pill ${state.activeTab === 'discover' ? 'active' : ''}" data-action="tab" data-tab="discover" role="tab" aria-selected="${state.activeTab === 'discover'}">
-            ${icon('compass', 13)}
-            <span>${escapeHtml(t('探索', 'Discover'))}</span>
-            <span class="nav-count">${catalogCount}</span>
-          </button>
-          <button type="button" class="nav-pill ${state.activeTab === 'favorites' ? 'active' : ''}" data-action="tab" data-tab="favorites" role="tab" aria-selected="${state.activeTab === 'favorites'}">
-            ${icon(favCount > 0 ? 'starFilled' : 'star', 13, favCount > 0 ? 'fav-nav-ico' : '')}
-            <span>${escapeHtml(t('收藏', 'Favorites'))}</span>
-            <span class="nav-count ${favCount > 0 ? 'is-fav' : ''}">${favCount}</span>
-          </button>
-          <button type="button" class="nav-pill ${state.activeTab === 'installed' ? 'active' : ''}" data-action="tab" data-tab="installed" role="tab" aria-selected="${state.activeTab === 'installed'}">
-            ${icon('package', 13)}
-            <span>${escapeHtml(t('已安装', 'Installed'))}</span>
-            <span class="nav-count">${installedCount}</span>
-            ${updatesCount > 0 ? `<span class="nav-update-badge" title="${escapeHtml(t(`${updatesCount} 个可用更新`, `${updatesCount} updates available`))}">↑${updatesCount}</span>` : ''}
-            ${showInstalledDot ? '<span class="tab-red-dot" aria-hidden="true"></span>' : ''}
-          </button>
-          <button type="button" class="nav-pill ${state.activeTab === 'conflicts' ? 'active' : ''}" data-action="tab" data-tab="conflicts" role="tab" aria-selected="${state.activeTab === 'conflicts'}">
-            ${icon(conflictSummary.total > 0 ? 'shieldAlert' : 'shieldCheck', 13)}
-            <span>${escapeHtml(t('冲突与诊断', 'Conflicts'))}</span>
-            ${conflictBadgeHtml}
-          </button>
-          <button type="button" class="nav-pill ${state.activeTab === 'sources' ? 'active' : ''}" data-action="tab" data-tab="sources" role="tab" aria-selected="${state.activeTab === 'sources'}">
-            ${icon('sliders', 13)}
-            <span>${escapeHtml(t('源与设置', 'Sources'))}</span>
-          </button>
-        </nav>
-
-        <div class="header-actions">
-          <button
-            type="button"
-            class="add-url-btn"
-            data-action="open-github-url-modal"
-            aria-label="${escapeHtml(t('链接添加', 'Add URL'))}"
-            title="${escapeHtml(t('粘贴任意 GitHub 插件仓库链接进行预检与安装', 'Inspect and install a plugin from any GitHub URL'))}"
-          >
-            ${icon('link', 12)}
-            <span>${escapeHtml(t('链接添加', 'Add URL'))}</span>
-          </button>
-          <a
-            class="submit-plugin-btn"
-            aria-label="${escapeHtml(t('申请收录插件', 'Submit Plugin'))}"
-            href="${escapeHtml(SUBMIT_PLUGIN_GUIDE_URL)}"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="${escapeHtml(t('查看社区插件投稿与自动收录指南', 'Read the plugin submission & auto-listing guide'))}"
-          >
-            ${icon('plus', 12)}
-            <span>${escapeHtml(t('申请收录插件', 'Submit Plugin'))}</span>
-          </a>
-          ${
-            hasDismissedSelfUpdate
-              ? `<button type="button" class="icon-btn has-alert" data-action="restore-self-banner" title="${escapeHtml(t('AGY Market 有新版本可用', 'AGY Market update available'))}">${icon('sparkle', 13)} <span>${escapeHtml(formatV(state.updates.selfUpdate.latestVersion))}</span></button>`
-              : ''
-          }
-          <button type="button" class="icon-btn" data-action="toggle-locale" title="${escapeHtml(t('切换界面语言与中文文档', 'Switch Language'))}">${curLocale === 'en' ? '中' : 'EN'}</button>
-          <button type="button" class="icon-btn is-square" data-action="refresh"${isUpdateActionLocked() ? ' disabled aria-disabled="true"' : ''} title="${escapeHtml(t('刷新目录、更新与冲突检查', 'Refresh catalog, updates & conflicts'))}">
-            ${icon('refresh', 13, state.loading || state.updates.loading ? 'spin' : '')}
-          </button>
+        <div class="header-nav-wrap" id="header-nav-wrap">
+          <button type="button" class="nav-scroll-btn is-prev" data-action="scroll-nav" data-dir="-1" aria-label="${escapeHtml(t('向左滑动导航栏', 'Scroll navigation left'))}">${icon('chevronLeft', 14)}</button>
+          <nav class="segmented-nav" id="header-nav-strip" role="tablist" aria-label="${escapeHtml(t('主导航与快捷入口', 'Main navigation and actions'))}">
+            <button type="button" class="nav-pill ${state.activeTab === 'discover' ? 'active' : ''}" data-action="tab" data-tab="discover" role="tab" aria-selected="${state.activeTab === 'discover'}">
+              ${icon('compass', 13)}
+              <span>${escapeHtml(t('探索', 'Discover'))}</span>
+              <span class="nav-count">${catalogCount}</span>
+            </button>
+            <button type="button" class="nav-pill ${state.activeTab === 'favorites' ? 'active' : ''}" data-action="tab" data-tab="favorites" role="tab" aria-selected="${state.activeTab === 'favorites'}">
+              ${icon(favCount > 0 ? 'starFilled' : 'star', 13, favCount > 0 ? 'fav-nav-ico' : '')}
+              <span>${escapeHtml(t('收藏', 'Favorites'))}</span>
+              <span class="nav-count ${favCount > 0 ? 'is-fav' : ''}">${favCount}</span>
+            </button>
+            <button type="button" class="nav-pill ${state.activeTab === 'installed' ? 'active' : ''}" data-action="tab" data-tab="installed" role="tab" aria-selected="${state.activeTab === 'installed'}">
+              ${icon('package', 13)}
+              <span>${escapeHtml(t('已安装', 'Installed'))}</span>
+              <span class="nav-count">${installedCount}</span>
+              ${updatesCount > 0 ? `<span class="nav-update-badge" title="${escapeHtml(t(`${updatesCount} 个可用更新`, `${updatesCount} updates available`))}">↑${updatesCount}</span>` : ''}
+              ${showInstalledDot ? '<span class="tab-red-dot" aria-hidden="true"></span>' : ''}
+            </button>
+            <button type="button" class="nav-pill ${state.activeTab === 'conflicts' ? 'active' : ''}" data-action="tab" data-tab="conflicts" role="tab" aria-selected="${state.activeTab === 'conflicts'}">
+              ${icon(conflictSummary.total > 0 ? 'shieldAlert' : 'shieldCheck', 13)}
+              <span>${escapeHtml(t('冲突与诊断', 'Conflicts'))}</span>
+              ${conflictBadgeHtml}
+            </button>
+            <button type="button" class="nav-pill ${state.activeTab === 'sources' ? 'active' : ''}" data-action="tab" data-tab="sources" role="tab" aria-selected="${state.activeTab === 'sources'}">
+              ${icon('sliders', 13)}
+              <span>${escapeHtml(t('源与设置', 'Sources'))}</span>
+            </button>
+            <span class="nav-rail-sep" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="nav-pill nav-pill-action ${state.githubUrlModal?.open ? 'active' : ''}"
+              data-action="open-github-url-modal"
+              aria-label="${escapeHtml(t('链接添加', 'Add URL'))}"
+              title="${escapeHtml(t('粘贴任意 GitHub 插件仓库链接进行预检与安装', 'Inspect and install a plugin from any GitHub URL'))}"
+            >
+              ${icon('link', 12)}
+              <span>${escapeHtml(t('链接添加', 'Add URL'))}</span>
+            </button>
+            <a
+              class="nav-pill nav-pill-action"
+              aria-label="${escapeHtml(t('投稿收录', 'Submit'))}"
+              href="${escapeHtml(SUBMIT_PLUGIN_GUIDE_URL)}"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="${escapeHtml(t('查看社区插件投稿与自动收录指南', 'Read the plugin submission & auto-listing guide'))}"
+            >
+              ${icon('plus', 12)}
+              <span>${escapeHtml(t('投稿收录', 'Submit'))}</span>
+            </a>
+          </nav>
+          <button type="button" class="nav-scroll-btn is-next" data-action="scroll-nav" data-dir="1" aria-label="${escapeHtml(t('向右滑动导航栏', 'Scroll navigation right'))}">${icon('chevronRight', 14)}</button>
         </div>
       </header>
 
@@ -7121,6 +7260,7 @@ function render() {
   lastRenderedTab = state.activeTab;
   bindDomEvents(root);
   setupLoadMoreObserver();
+  setupHeaderNavScrollControls();
   setupDiscoverChipStripControls();
   renderToast();
 
@@ -7238,9 +7378,8 @@ function handleActionClick(el, e, root) {
     } else if (nextTab === 'conflicts' && !state.conflicts.loading) {
       void loadConflicts({ silent: true });
     }
-  } else if (action === 'toggle-hero') {
-    state.heroCollapsed = !state.heroCollapsed;
-    writeStorage(HERO_COLLAPSED_KEY, state.heroCollapsed ? '1' : '0');
+  } else if (action === 'toggle-hero-plugins') {
+    state.heroPluginsExpanded = !state.heroPluginsExpanded;
     render();
   } else if (action === 'toggle-favs-shelf') {
     state.favoritesShelfCollapsed = !state.favoritesShelfCollapsed;
@@ -7295,23 +7434,61 @@ function handleActionClick(el, e, root) {
     loadMorePlugins();
   } else if (action === 'refresh') {
     if (isUpdateActionLocked()) return;
-    void Promise.all([
-      loadState(true),
-      checkUpdates(true, { silent: false }),
-      state.activeTab === 'conflicts' || state.conflicts.loaded ? loadConflicts({ silent: true }) : Promise.resolve(),
-    ]);
+    void (async () => {
+      const [reconcileRes] = await Promise.all([
+        apiFetch('/api/reconcile-disabled', { method: 'POST', body: {} }).catch(() => null),
+        loadState(true),
+        checkUpdates(true, { silent: false }),
+        state.activeTab === 'conflicts' || state.conflicts.loaded ? loadConflicts({ silent: true }) : Promise.resolve(),
+      ]);
+      const nextUiStamp = reconcileRes?.uiStamp || state.serverState?.plugin?.uiStamp || '';
+      if (state.initialUiStamp && nextUiStamp && nextUiStamp !== state.initialUiStamp) {
+        window.location.reload();
+        return;
+      }
+      if (reconcileRes?.liveCleanedPlugins?.length > 0) {
+        showToast(
+          t(
+            `已刷新并自动关闭已禁用插件效果：${reconcileRes.liveCleanedPlugins.join('、')}`,
+            `Refreshed & auto-closed disabled plugin effects: ${reconcileRes.liveCleanedPlugins.join(', ')}`,
+          ),
+          { tone: 'ok' },
+        );
+      }
+    })();
+  } else if (action === 'scroll-nav') {
+    e.stopPropagation();
+    const strip = document.getElementById?.('header-nav-strip');
+    if (!strip) return;
+    const dir = Number(el.getAttribute('data-dir') || 1) < 0 ? -1 : 1;
+    const step = Math.max(160, Math.round((strip.clientWidth || 260) * 0.65));
+    const curLeft = strip.scrollLeft || 0;
+    const maxScroll = Math.max(0, (strip.scrollWidth || 0) - (strip.clientWidth || 0));
+    const targetLeft = Math.max(0, Math.min(maxScroll, Math.round(curLeft + dir * step)));
+    const delta = targetLeft - curLeft || dir * step;
+    state.headerNavScrollLeft = targetLeft;
+    if (typeof strip.scrollBy === 'function') {
+      strip.scrollBy({ left: delta, behavior: 'smooth' });
+    } else {
+      strip.scrollLeft = targetLeft;
+    }
+    syncHeaderNavOverflow();
   } else if (action === 'scroll-chips') {
     e.stopPropagation();
     const strip = document.getElementById?.('discover-chip-strip');
     if (!strip) return;
     const dir = Number(el.getAttribute('data-dir') || 1) < 0 ? -1 : 1;
     const step = Math.max(180, Math.round((strip.clientWidth || 280) * 0.65));
+    const curLeft = strip.scrollLeft || 0;
+    const maxScroll = Math.max(0, (strip.scrollWidth || 0) - (strip.clientWidth || 0));
+    const targetLeft = Math.max(0, Math.min(maxScroll, Math.round(curLeft + dir * step)));
+    const delta = targetLeft - curLeft || dir * step;
+    state.chipStripScrollLeft = targetLeft;
     if (typeof strip.scrollBy === 'function') {
-      strip.scrollBy({ left: dir * step, behavior: 'smooth' });
+      strip.scrollBy({ left: delta, behavior: 'smooth' });
     } else {
-      strip.scrollLeft = (strip.scrollLeft || 0) + dir * step;
+      strip.scrollLeft = targetLeft;
     }
-    state.chipStripScrollLeft = strip.scrollLeft || 0;
     syncChipStripOverflow();
   } else if (action === 'refresh-conflicts') {
     void loadConflicts({ silent: false });
@@ -7800,14 +7977,19 @@ function bindDelegatedEvents(root) {
   root.addEventListener(
     'wheel',
     (e) => {
-      const strip = e.target?.closest?.('#discover-chip-strip');
+      const strip = e.target?.closest?.('#discover-chip-strip') || e.target?.closest?.('#header-nav-strip');
       if (!strip) return;
       if ((strip.scrollWidth || 0) <= (strip.clientWidth || 0) + 2) return;
       if (Math.abs(e.deltaY || 0) > Math.abs(e.deltaX || 0)) {
         e.preventDefault?.();
         strip.scrollLeft = (strip.scrollLeft || 0) + e.deltaY;
-        state.chipStripScrollLeft = strip.scrollLeft || 0;
-        syncChipStripOverflow();
+        if (strip.id === 'header-nav-strip') {
+          state.headerNavScrollLeft = strip.scrollLeft || 0;
+          syncHeaderNavOverflow();
+        } else {
+          state.chipStripScrollLeft = strip.scrollLeft || 0;
+          syncChipStripOverflow();
+        }
       }
     },
     { passive: false },

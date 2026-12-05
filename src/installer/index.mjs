@@ -487,7 +487,22 @@ function toggleUnderLock({
       try {
         cpSync(source, staging, { recursive: true, filter: path => {
           if (RETIRED_BINARY_RE.test(path)) return false;
-          if (lstatSync(path).isSymbolicLink()) throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Cannot park a nested symbolic link by copying: ' + path);
+          let st;
+          try {
+            st = lstatSync(path);
+          } catch (err) {
+            if (LOCK_ERROR_CODES.has(err?.code) || err?.code === 'ENOENT') return false;
+            throw err;
+          }
+          if (st.isSymbolicLink()) throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Cannot park a nested symbolic link by copying: ' + path);
+          if (st.isDirectory()) {
+            try {
+              readdirSync(path);
+            } catch (err) {
+              if (LOCK_ERROR_CODES.has(err?.code)) return false;
+              throw err;
+            }
+          }
           return true;
         } });
         renameSync(staging, parkedPath);
@@ -588,8 +603,67 @@ function toggleUnderLock({
   let retiredBinaries = [];
   const parkedLinkInfo = isDirectorySymlinkOrJunction(disabledDir, safeDir);
 
+  function isOnlyPluginRemnantFiles(rootDir, referenceDir) {
+    let entries;
+    try {
+      entries = readdirSync(rootDir);
+    } catch {
+      return false;
+    }
+    const stack = entries.map((name) => name);
+    while (stack.length > 0) {
+      const rel = stack.pop();
+      const full = join(rootDir, rel);
+      let st;
+      try {
+        st = lstatSync(full);
+      } catch (err) {
+        if (err?.code === 'ENOENT' || LOCK_ERROR_CODES.has(err?.code)) continue;
+        return false;
+      }
+      if (st.isSymbolicLink()) return false;
+      if (st.isDirectory()) {
+        let kids;
+        try {
+          kids = readdirSync(full);
+        } catch (err) {
+          if (err?.code === 'ENOENT' || LOCK_ERROR_CODES.has(err?.code)) continue;
+          return false;
+        }
+        for (const k of kids) stack.push(join(rel, k));
+        continue;
+      }
+      if (RETIRED_BINARY_RE.test(rel)) continue;
+      if (!existsSync(join(referenceDir, rel))) return false;
+    }
+    return true;
+  }
+
   function checkRestoreTarget() {
     if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
+    // If activePath has no plugin.json AND contains only remnant files belonging to the parked
+    // plugin (or empty/locked Windows delete-pending dirs), sweep/retire it safely before unpark.
+    // Never delete unrelated user-created files in an occupied directory.
+    if (!existsSync(join(activePath, 'plugin.json')) && isOnlyPluginRemnantFiles(activePath, parkedPath)) {
+      cleanupLockedPluginDir({
+        targetDir: activePath,
+        dataDir,
+        nowMs,
+        unlinkFn,
+        renameFn: renameSync,
+      });
+      if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
+      try {
+        const stagingDir = join(dataDir, 'staging');
+        mkdirSync(stagingDir, { recursive: true });
+        const retiredDir = join(stagingDir, `remnant-${safeDir}-${nowMs}`);
+        renameSync(activePath, retiredDir);
+        safeRemoveDirBestEffort(retiredDir);
+        if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
+      } catch {
+        /* root dir itself is held or cross-device; fall through to lock-safe in-place copy */
+      }
+    }
     if (!isRetiredPluginRemnant(activePath, dataDir)) {
       throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
     }
@@ -600,7 +674,11 @@ function toggleUnderLock({
     const created = [];
     try {
       const stats = syncDirectoryLockSafe({
-        stagingBundleDir: parkedPath, targetPluginDir: activePath, dataDir, nowMs,
+        stagingBundleDir: parkedPath,
+        targetPluginDir: activePath,
+        dataDir,
+        nowMs,
+        skipUnreadableCacheDirs: true,
         writeOverride(src, dst) {
           copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
           created.push(dst);

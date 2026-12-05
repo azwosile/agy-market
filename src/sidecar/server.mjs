@@ -1,7 +1,7 @@
 // Localhost 127.0.0.1 Sidecar HTTP Router, X-Sidecar-Token CSRF Guard & State Persistence (`src/sidecar/server.mjs`).
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -23,6 +23,7 @@ import {
   uninstallPlugin,
 } from '../installer/index.mjs';
 import { recoverInterruptedJournal, trySweepRetiredBinaries } from '../installer/journal.mjs';
+import { cleanupPluginBeforeStop, reconcileDisabledPlugins } from '../installer/plugin-cleanup.mjs';
 import { scanLocalConflicts } from '../preflight/conflicts.mjs';
 import {
   findManagedSuccessor,
@@ -378,6 +379,14 @@ export async function createMarketSidecarServer(options = {}) {
   const dataDir = resolveMarketDataDir(options.dataDir || '');
   const builtinPluginsDir = options.builtinPluginsDir || '';
   const indexHtmlPath = options.indexHtmlPath || DEFAULT_INDEX_HTML_PATH;
+  function getUiHtmlStamp() {
+    try {
+      const st = statSync(indexHtmlPath);
+      return `${Math.trunc(st.mtimeMs)}:${st.size}`;
+    } catch {
+      return '';
+    }
+  }
   const fetchImpl = options.fetchImpl || defaultProxyFetch;
   const mirrors = options.mirrors || undefined;
   const nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
@@ -780,6 +789,7 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         version: currentSelfVersion,
         sidecarUri: SIDECAR_URI,
         customizationUri: CUSTOMIZATION_URI,
+        uiStamp: getUiHtmlStamp(),
       },
       prefs: toPublicPrefs(prefs),
       catalog: {
@@ -1449,7 +1459,18 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
       if (pathname === '/api/toggle-plugin') {
         const workspaceUris = Array.isArray(body.workspaceUris) ? body.workspaceUris : [];
         await ensureCatalogLoaded().catch(() => null);
-        const catalogCapabilities = findCatalogCapabilitiesForDir(String(body.dir || '').trim());
+        const safeTargetDir = String(body.dir || '').trim();
+        const catalogCapabilities = findCatalogCapabilitiesForDir(safeTargetDir);
+        let cleanup = null;
+        if (!body.enabled && safeTargetDir && safeTargetDir !== PLUGIN_ID) {
+          cleanup = await cleanupPluginBeforeStop({
+            dir: safeTargetDir,
+            configDir,
+            dataDir,
+            reason: 'disable',
+            fetchImpl,
+          });
+        }
         const toggleRes = toggleInstalledPlugin({
           dir: body.dir,
           enabled: body.enabled,
@@ -1465,8 +1486,23 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         const state = await buildEnrichedState({ forceCatalogRefresh: false, workspaceUris });
         sendJson(res, 200, {
           ...toggleRes,
+          cleanup,
           conflictsSummary: state.conflictsSummary,
           state,
+        });
+        return;
+      }
+
+      if (pathname === '/api/reconcile-disabled') {
+        const reconcileRes = await reconcileDisabledPlugins({
+          configDir,
+          dataDir,
+          fetchImpl,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          ...reconcileRes,
+          uiStamp: getUiHtmlStamp(),
         });
         return;
       }
@@ -2430,6 +2466,16 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         const workspaceUris = parseWorkspaceUrisInput(body.workspaceUris);
         const targetDir = String(body.dir || '').trim();
         const catalog = await ensureCatalogLoaded().catch(() => null);
+        let cleanup = null;
+        if (targetDir && targetDir !== PLUGIN_ID) {
+          cleanup = await cleanupPluginBeforeStop({
+            dir: targetDir,
+            configDir,
+            dataDir,
+            reason: 'uninstall',
+            fetchImpl,
+          });
+        }
         const out = await uninstallPlugin({
           dir: targetDir,
           expectedInstall: body.expectedInstall,
@@ -2450,7 +2496,7 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         usePrefs(loadPrefsFromDisk(dataDir));
         invalidateUpdateCheckState();
         const state = await buildEnrichedState({ forceCatalogRefresh: false, workspaceUris });
-        sendJson(res, 200, { ok: true, ...out, conflictsSummary: state.conflictsSummary, state });
+        sendJson(res, 200, { ok: true, ...out, cleanup, conflictsSummary: state.conflictsSummary, state });
         return;
       }
     }
