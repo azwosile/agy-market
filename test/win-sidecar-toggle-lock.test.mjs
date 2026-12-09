@@ -100,6 +100,10 @@ function denyDirAccess(dirPath, { blockRename = false } = {}) {
       }
     };
   }
+  // On POSIX, chmod 0o000 denies scandir/traversal inside dirPath (and blocks recursive rm on
+  // non-empty dirs), whereas rename(2) within a writable parent is governed by the parent's write
+  // bit. Callers needing rename-blocking on POSIX without making the parent read-only pair this
+  // with a renameSync guard via withPatchedFs.
   chmodSync(dirPath, 0o000);
   return () => {
     try {
@@ -743,61 +747,6 @@ test('Data preservation: copyToVault fails closed on unreadable subdir/file, cle
   }
 });
 
-test(
-  'Enable failure on pre-existing unreadable plugin core subdir preserves parkedPath intact and leaves no half-active plugin.json',
-  { skip: !canEnforceDirDeny(), timeout: 30000 },
-  async () => {
-    const ws = makeTempWorkspace('agy-enable-locked-core-');
-    let restoreAcl = null;
-    let holder = null;
-    try {
-      const spriteBytes = Buffer.from('PARKED_ASSET_BYTES_INTACT');
-      const activeDir = writePluginTree(ws.pluginsDir, 'locked-core-pet', {
-        'plugin.json': { name: 'locked-core-pet', displayName: 'Locked Core Pet', version: '1.0.0' },
-        'assets/sprite.bin': spriteBytes,
-        'scripts/helper.mjs': 'export const helper = 1;\n',
-      });
-      const parkedDir = join(ws.dataDir, 'disabled-plugins', 'locked-core-pet');
-
-      // Park plugin cleanly first
-      assert.equal(
-        toggleInstalledPlugin({ dir: 'locked-core-pet', enabled: false, configDir: ws.configDir, dataDir: ws.dataDir })
-          .parkedByMarket,
-        true,
-      );
-
-      // Simulate a pre-existing DELETE_PENDING core directory (`activeDir/assets`) + held activeDir root
-      const lockedAssetsDir = join(activeDir, 'assets');
-      mkdirSync(lockedAssetsDir, { recursive: true });
-      if (process.platform === 'win32') {
-        holder = await spawnLiveHolder({ cwd: activeDir });
-      }
-      restoreAcl = denyDirAccess(lockedAssetsDir, { blockRename: true });
-
-      assert.throws(
-        () => toggleInstalledPlugin({ dir: 'locked-core-pet', enabled: true, configDir: ws.configDir, dataDir: ws.dataDir }),
-        (err) => {
-          assert.equal(err?.code, 'ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE');
-          assert.equal(err?.restartRequired, true);
-          assert.ok(Array.isArray(err?.lockedPaths) && err.lockedPaths.includes('assets'));
-          assert.match(String(err?.message || ''), /ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE/);
-          return true;
-        },
-      );
-
-      // Critical invariant: parkedPath 100% intact and activePath/plugin.json NOT created!
-      assert.equal(existsSync(join(parkedDir, 'plugin.json')), true, 'parkedPath/plugin.json MUST remain intact');
-      assert.deepEqual(readFileSync(join(parkedDir, 'assets', 'sprite.bin')), spriteBytes);
-      assert.equal(readFileSync(join(parkedDir, 'scripts', 'helper.mjs'), 'utf8'), 'export const helper = 1;\n');
-      assert.equal(existsSync(join(activeDir, 'plugin.json')), false, 'Failed enable MUST NOT leave half-active plugin.json');
-    } finally {
-      if (restoreAcl) restoreAcl();
-      if (holder) await holder.stop();
-      ws.cleanup();
-    }
-  },
-);
-
 function makeCodeError(code, message) {
   const err = new Error(message);
   err.code = code;
@@ -817,6 +766,98 @@ function withPatchedFs(t, patches, fn) {
     syncBuiltinESMExports();
   }
 }
+
+test(
+  'Enable failure on pre-existing unreadable plugin core subdir preserves parkedPath intact and leaves no half-active plugin.json',
+  { skip: !canEnforceDirDeny(), timeout: 30000 },
+  async (t) => {
+    const ws = makeTempWorkspace('agy-enable-locked-core-');
+    let restoreAcl = null;
+    let holder = null;
+    try {
+      const spriteBytes = Buffer.from('PARKED_ASSET_BYTES_INTACT');
+      const activeDir = writePluginTree(ws.pluginsDir, 'locked-core-pet', {
+        'plugin.json': { name: 'locked-core-pet', displayName: 'Locked Core Pet', version: '1.0.0' },
+        'assets/sprite.bin': spriteBytes,
+        'scripts/helper.mjs': 'export const helper = 1;\n',
+      });
+      const parkedDir = join(ws.dataDir, 'disabled-plugins', 'locked-core-pet');
+
+      // Park plugin cleanly first
+      assert.equal(
+        toggleInstalledPlugin({ dir: 'locked-core-pet', enabled: false, configDir: ws.configDir, dataDir: ws.dataDir })
+          .parkedByMarket,
+        true,
+      );
+
+      // Simulate a pre-existing DELETE_PENDING core directory (`activeDir/assets`) + held activeDir root.
+      // Windows uses a real CWD holder + icacls (OI)(CI)(RX,D).
+      // POSIX pairs chmod 0o000 on a non-empty subdir (real EACCES on scandir/rm) with a scoped
+      // renameSync guard for activeDir & activeDir/assets so activeDir stays writable (ensuring
+      // the no-half-active plugin.json check is never masked by a read-only parent dir).
+      const lockedAssetsDir = join(activeDir, 'assets');
+      mkdirSync(lockedAssetsDir, { recursive: true });
+      if (process.platform === 'win32') {
+        holder = await spawnLiveHolder({ cwd: activeDir });
+      } else {
+        writeFileSync(join(lockedAssetsDir, 'stale.bin'), Buffer.from('LOCKED_REMNANT'));
+      }
+      restoreAcl = denyDirAccess(lockedAssetsDir, { blockRename: true });
+
+      const absActiveDir = resolve(activeDir);
+      const absLockedAssetsDir = resolve(lockedAssetsDir);
+      const runEnable = () => {
+        const invoke = () =>
+          toggleInstalledPlugin({
+            dir: 'locked-core-pet',
+            enabled: true,
+            configDir: ws.configDir,
+            dataDir: ws.dataDir,
+          });
+        if (process.platform === 'win32') return invoke();
+        return withPatchedFs(
+          t,
+          {
+            renameSync(orig, oldPath, newPath) {
+              const absOld = resolve(String(oldPath));
+              if (absOld === absActiveDir || absOld === absLockedAssetsDir) {
+                throw makeCodeError('EPERM', `EPERM: operation not permitted, rename '${oldPath}'`);
+              }
+              return orig(oldPath, newPath);
+            },
+          },
+          invoke,
+        );
+      };
+
+      assert.throws(
+        runEnable,
+        (err) => {
+          assert.equal(err?.code, 'ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE');
+          assert.equal(err?.restartRequired, true);
+          assert.ok(Array.isArray(err?.lockedPaths) && err.lockedPaths.includes('assets'));
+          assert.match(String(err?.message || ''), /ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE/);
+          return true;
+        },
+      );
+
+      // Critical invariant: parkedPath 100% intact and activePath/plugin.json NOT created!
+      assert.equal(existsSync(join(parkedDir, 'plugin.json')), true, 'parkedPath/plugin.json MUST remain intact');
+      assert.deepEqual(readFileSync(join(parkedDir, 'assets', 'sprite.bin')), spriteBytes);
+      assert.equal(readFileSync(join(parkedDir, 'scripts', 'helper.mjs'), 'utf8'), 'export const helper = 1;\n');
+      assert.equal(existsSync(join(activeDir, 'plugin.json')), false, 'Failed enable MUST NOT leave half-active plugin.json');
+      assert.equal(
+        existsSync(join(ws.dataDir, 'retired-binaries.json')),
+        false,
+        'Failed rename must not leave phantom ledger entries',
+      );
+    } finally {
+      if (restoreAcl) restoreAcl();
+      if (holder) await holder.stop();
+      ws.cleanup();
+    }
+  },
+);
 
 test('P0 top-level symlink/NTFS Junction guard: enable & cleanupLockedPluginDir refuse to traverse external target and preserve 100% of external files', () => {
   const ws = makeTempWorkspace('agy-p0-top-junction-');
