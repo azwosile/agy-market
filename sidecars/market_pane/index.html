@@ -7671,6 +7671,14 @@ const apiErrorMessages = {
   ERR_UPDATE_TARGET_MISMATCH: ['所选目录与插件来源不一致。请刷新已安装列表。', 'The selected directory and plugin source do not match. Refresh Installed.'],
   ERR_REPLACEMENT_TARGET_CHANGED: ['待替换的副本已变化，请重新预检并确认。', 'The copy to replace has changed. Review the conflict again.'],
   ERR_MUTATION_BUSY: ['已有插件操作正在进行，请稍后重试。', 'Another plugin operation is in progress. Try again when it finishes.'],
+  ERR_PLUGIN_DISABLE_FAILED: [
+    '无法停用该插件，插件文件可能正被后台进程占用或备份未完成。请关闭相关进程或重启 Antigravity 后重试。',
+    'Could not disable the plugin because its files may be locked by a background process or the backup was incomplete. Close the holding process or restart Antigravity and retry.',
+  ],
+  ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE: [
+    '插件目录仍被后台进程占用或处于待删除状态，请完全退出并重启 Antigravity 后再重新启用，停放副本未受损。',
+    'The plugin directory is still locked by a background process or pending deletion. Quit and restart Antigravity completely before re-enabling; your parked copy is intact.',
+  ],
 };
 
 function localizeApiError(result) {
@@ -8714,11 +8722,13 @@ function syncDetailPluginReference() {
 // Data Fetching & Mutations (Strict X-Sidecar-Token via `apiFetch`)
 // ==========================================================================
 
-async function loadState(forceRefresh = false) {
+async function loadState(forceRefresh = false, { silent = false } = {}) {
   const seq = ++stateRequestSeq;
   const startPrefsSeq = prefsRequestSeq;
-  state.loading = true;
-  render();
+  if (!silent) {
+    state.loading = true;
+    render();
+  }
   try {
     if (window.sidecar?.getWorkspaceUris) {
       const uris = await window.sidecar.getWorkspaceUris().catch(() => []);
@@ -8743,15 +8753,16 @@ async function loadState(forceRefresh = false) {
     if (seq !== stateRequestSeq) return;
     // Do not overwrite newer optimistic or committed prefs with a stale /api/state snapshot.
     if (prefsInFlight > 0 || prefsRequestSeq !== startPrefsSeq) {
-      if (forceRefresh || !state.serverState) {
-        if (prefsInFlight) refreshAfterPrefs = true;
-        else await loadState(forceRefresh);
+      if (prefsInFlight > 0) {
+        refreshAfterPrefs = true;
+      } else if (forceRefresh || !state.serverState || silent) {
+        await loadState(forceRefresh, { silent });
       }
       return;
     }
     applyServerState(nextState);
   } catch (err) {
-    if (seq === stateRequestSeq) {
+    if (seq === stateRequestSeq && !silent) {
       state.catalogError = err?.message || String(err);
       showToast(`${t('加载失败', 'Load failed')}: ${err?.message || String(err)}`, { tone: 'danger' });
     }
@@ -8962,9 +8973,16 @@ async function triggerTogglePlugin(dir, nextEnabled) {
       });
     } else {
       showToast(res.error || t('启停切换失败', 'Failed to toggle plugin'), { tone: 'danger' });
+      if (!res.state) {
+        await loadState(false, { silent: true });
+      }
     }
   } catch (err) {
-    showToast(`${t('启停切换失败', 'Toggle failed')}: ${err?.message || String(err)}`, { tone: 'danger' });
+    showToast(`${t('启停切换失败', 'Toggle failed')}: ${err?.message || String(err)}`, {
+      tone: 'danger',
+      ...(err?.code === 'ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE' ? { durationMs: 8000 } : {}),
+    });
+    await loadState(false, { silent: true });
   } finally {
     state.togglingDir = '';
     render();

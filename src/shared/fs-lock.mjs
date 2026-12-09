@@ -32,7 +32,11 @@ export function acquireTicketLock(lockDir, busyCode, busyMessage) {
   }
 }
 
-const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+export const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+// Directory removal on Windows NTFS can also report ENOTEMPTY when a running process holds
+// an open handle with FILE_SHARE_DELETE inside a subdirectory (STATUS_DELETE_PENDING).
+// Keep ENOTEMPTY strictly scoped to directory removal paths, never generic lock retries.
+export const DIR_REMOVE_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
 const LOCK_RETRY_DELAYS_MS = [30, 80, 150];
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 

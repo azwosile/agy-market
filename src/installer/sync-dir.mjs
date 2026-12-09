@@ -27,15 +27,43 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { PLUGIN_ID } from '../shared/constants.mjs';
-import { withLockRetrySync } from '../shared/fs-lock.mjs';
+import { LOCK_ERROR_CODES, withLockRetrySync } from '../shared/fs-lock.mjs';
 
 export { withLockRetrySync };
 
-const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const RETIRED_BINARY_RE = /\.old\.\d{10,}$/;
 const NON_CRITICAL_REMNANT_DIR_RE = /(?:^|\/)(?:\.bundle-cache|\.cache|cache|logs|tmp|temp|__pycache__|\.github|docs|test|tests|examples)(?:\/|$)/i;
 const MAX_INLINE_CONFLICT_FILES = 10;
 const REPO_ARCHIVE_FILE_RE = /(?:^|\/)(?:\.github|test|tests)(?:\/|$)|(?:^|\/)(?:\.gitignore|\.gitattributes|AGENTS\.md)$/i;
+
+function isRetiredEntryPath(relPath) {
+  if (!relPath) return false;
+  return String(relPath).replace(/\\/g, '/').split('/').some((seg) => RETIRED_BINARY_RE.test(seg));
+}
+
+function normalizeLookupKey(p) {
+  const abs = resolve(p);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function createLockedPendingDeleteError(paths, options) {
+  const lockedPaths = [...new Set(
+    [...paths]
+      .filter((p) => typeof p === 'string' && p.length > 0)
+      .map((p) => p.replace(/\\/g, '/')),
+  )].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const finalPaths = lockedPaths.length > 0 ? lockedPaths : ['.'];
+  const shown = finalPaths.slice(0, MAX_INLINE_CONFLICT_FILES);
+  const omitted = finalPaths.length - shown.length;
+  const listed = shown.map((p) => `"${p}"`).join(', ') + (omitted > 0 ? `, +${omitted} more` : '');
+  const msg = `ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE: Plugin directory locked or pending deletion (${listed}). Quit and restart Antigravity completely to release background process handles, then retry.`;
+  const err = options === undefined ? new Error(msg) : new Error(msg, options);
+  err.code = 'ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE';
+  err.lockedPaths = finalPaths;
+  err.restartRequired = true;
+  return err;
+}
 
 function createLayoutConflictError(detail, options) {
   const err = options === undefined
@@ -156,6 +184,7 @@ export function createPreserveMatcher(preservePaths = [], rootDir = '') {
 }
 
 function readRetiredBinariesList(dataDir) {
+  if (!dataDir) return [];
   const listPath = join(dataDir, 'retired-binaries.json');
   if (!existsSync(listPath)) return [];
   try {
@@ -187,28 +216,45 @@ export function regularFileStamp(path) {
 
 const LOCKED_REMOVALS = 'locked-removals.json';
 export function hasLockedRemovals(dataDir) {
-  return existsSync(join(dataDir, LOCKED_REMOVALS));
+  return Boolean(dataDir && existsSync(join(dataDir, LOCKED_REMOVALS)));
+}
+
+function readLockedRemovals(dataDir) {
+  if (!dataDir) return [];
+  const ledger = join(dataDir, LOCKED_REMOVALS);
+  if (!existsSync(ledger)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(ledger, 'utf8'));
+    return Array.isArray(parsed)
+      ? parsed.filter((x) => x && typeof x.path === 'string' && typeof x.root === 'string')
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 export function recordLockedRemoval(dataDir, root, path) {
   const stamp = regularFileStamp(path);
   if (!stamp) return;
   const dir = lstatSync(root, { bigint: true });
-  const ledger = join(dataDir, LOCKED_REMOVALS);
-  const records = existsSync(ledger) ? JSON.parse(readFileSync(ledger, 'utf8')) : [];
+  const records = readLockedRemovals(dataDir);
   const record = { root, path, stamp, rootId: `${dir.dev}:${dir.ino}` };
   writeRetiredBinariesList(dataDir, [...records.filter(item => item.path !== path), record], LOCKED_REMOVALS);
 }
 
 function sameRemovalRoot({ root, rootId, path }) {
-  if (!isAbsolute(root) || !isStrictlyInsideDir(root, path)) return false;
-  const dir = lstatSync(root, { bigint: true, throwIfNoEntry: false });
-  if (!dir?.isDirectory() || `${dir.dev}:${dir.ino}` !== rootId) return false;
-  for (let parent = dirname(resolve(path)); relative(root, parent); parent = dirname(parent)) {
-    const st = lstatSync(parent, { throwIfNoEntry: false });
-    if (st && !st.isDirectory()) return false;
+  if (!root || !path || !isAbsolute(root) || !isStrictlyInsideDir(root, path)) return false;
+  try {
+    const dir = lstatSync(root, { bigint: true, throwIfNoEntry: false });
+    if (!dir?.isDirectory() || `${dir.dev}:${dir.ino}` !== rootId) return false;
+    for (let parent = dirname(resolve(path)); relative(root, parent); parent = dirname(parent)) {
+      const st = lstatSync(parent, { throwIfNoEntry: false });
+      if (st && !st.isDirectory()) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 /**
@@ -284,40 +330,103 @@ function pruneEmptyRetiredParentDirs(absOldPath, bounds) {
   return removedDirs;
 }
 
-// A failed Windows removal can leave empty directories, locked/delete-pending
-// subdirectories (EPERM/EBUSY/EACCES), and registered retired files.
-export function isRetiredPluginRemnant(rootDir, dataDir) {
-  const retired = new Set(readRetiredBinariesList(dataDir).map(p => resolve(p)));
+// A failed Windows removal can leave empty directories, registered retired files/directories,
+// registered locked-removals.json entries, or locked subdirectories proven to match a ledger
+// entry or a known parked plugin. Arbitrary unknown unreadable directories fail closed.
+export function isRetiredPluginRemnant(rootDir, dataDir, { referenceDir = '' } = {}) {
   const absRoot = resolve(rootDir);
-  function isRemnant(path) {
-    let st;
-    try {
-      st = lstatSync(path);
-    } catch (err) {
-      if (err?.code === 'ENOENT') return true;
-      if (resolve(path) !== absRoot && LOCK_ERROR_CODES.has(err?.code)) return true;
-      return false;
-    }
-    if (st.isDirectory()) {
-      let entries;
-      try {
-        entries = readdirSync(path);
-      } catch (err) {
-        if (err?.code === 'ENOENT') return true;
-        if (resolve(path) !== absRoot && LOCK_ERROR_CODES.has(err?.code)) return true;
-        return false;
-      }
-      return entries.every(name => isRemnant(join(path, name)));
-    }
-    return st.isFile() && RETIRED_BINARY_RE.test(path) && retired.has(resolve(path));
-  }
   let rootSt;
   try {
-    rootSt = lstatSync(rootDir);
+    rootSt = lstatSync(absRoot);
   } catch {
     return false;
   }
-  return rootSt.isDirectory() && isRemnant(rootDir);
+  if (!rootSt.isDirectory() || rootSt.isSymbolicLink()) return false;
+
+  const retiredPaths = readRetiredBinariesList(dataDir).map((p) => resolve(p));
+  const retiredKeys = new Set(retiredPaths.map(normalizeLookupKey));
+  const lockedEntries = readLockedRemovals(dataDir).filter(
+    (entry) => sameRemovalRoot(entry) && isStrictlyInsideDir(absRoot, resolve(entry.path)),
+  );
+  const lockedByKey = new Map(lockedEntries.map((entry) => [normalizeLookupKey(entry.path), entry]));
+  const lockedPaths = lockedEntries.map((entry) => resolve(entry.path));
+
+  let absRef = '';
+  if (referenceDir) {
+    const cand = resolve(referenceDir);
+    if (normalizeLookupKey(cand) !== normalizeLookupKey(absRoot) && existsSync(join(cand, 'plugin.json'))) {
+      absRef = cand;
+    }
+  } else if (dataDir && !existsSync(join(absRoot, 'plugin.json'))) {
+    const disabledRoot = resolve(dataDir, 'disabled-plugins');
+    const cand = resolve(disabledRoot, basename(absRoot));
+    if (
+      normalizeLookupKey(cand) !== normalizeLookupKey(absRoot) &&
+      !isStrictlyInsideDir(disabledRoot, absRoot) &&
+      existsSync(join(cand, 'plugin.json'))
+    ) {
+      absRef = cand;
+    }
+  }
+
+  function isLedgerKnownPath(absPath) {
+    const key = normalizeLookupKey(absPath);
+    if (retiredKeys.has(key) || lockedByKey.has(key)) return true;
+    if (retiredPaths.some((p) => isStrictlyInsideDir(absPath, p))) return true;
+    if (lockedPaths.some((p) => isStrictlyInsideDir(absPath, p))) return true;
+    return false;
+  }
+
+  function isKnownReferencePath(absPath, expectDirectory) {
+    if (!absRef) return false;
+    const rel = relative(absRoot, absPath);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return false;
+    const refSt = lstatSync(join(absRef, rel), { throwIfNoEntry: false });
+    if (!refSt || refSt.isSymbolicLink()) return false;
+    return expectDirectory ? refSt.isDirectory() : true;
+  }
+
+  function isRemnant(path) {
+    const absPath = resolve(path);
+    const key = normalizeLookupKey(absPath);
+    let st;
+    try {
+      st = lstatSync(absPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
+      if (absPath !== absRoot && LOCK_ERROR_CODES.has(err?.code)) {
+        return isLedgerKnownPath(absPath) || isKnownReferencePath(absPath, false);
+      }
+      return false;
+    }
+    if (st.isSymbolicLink()) return false;
+    if (st.isDirectory()) {
+      if (absPath !== absRoot && RETIRED_BINARY_RE.test(absPath) && retiredKeys.has(key)) {
+        return true;
+      }
+      let entries;
+      try {
+        entries = readdirSync(absPath);
+      } catch (err) {
+        if (err?.code === 'ENOENT') return true;
+        if (absPath !== absRoot && LOCK_ERROR_CODES.has(err?.code)) {
+          return isLedgerKnownPath(absPath) || isKnownReferencePath(absPath, true);
+        }
+        return false;
+      }
+      return entries.every((name) => isRemnant(join(absPath, name)));
+    }
+    if (!st.isFile()) return false;
+    if (RETIRED_BINARY_RE.test(absPath) && retiredKeys.has(key)) return true;
+    const lockedEntry = lockedByKey.get(key);
+    if (lockedEntry) {
+      const stamp = regularFileStamp(absPath);
+      if (stamp && stamp === lockedEntry.stamp) return true;
+    }
+    return false;
+  }
+
+  return isRemnant(absRoot);
 }
 
 function isCompletelyEmptyDirTree(dirPath) {
@@ -357,6 +466,23 @@ function removeEmptyDirTreeBottomUp(dirPath) {
   return count + 1;
 }
 
+function removeRetiredDirSafe(dirPath) {
+  let removedDirs = 0;
+  for (const name of readdirSync(dirPath)) {
+    const child = join(dirPath, name);
+    const lst = lstatSync(child);
+    if (lst.isSymbolicLink()) {
+      removeSymlinkOrJunctionOnly(child);
+    } else if (lst.isDirectory()) {
+      removedDirs += removeRetiredDirSafe(child);
+    } else {
+      unlinkSync(child);
+    }
+  }
+  rmdirSync(dirPath);
+  return removedDirs + 1;
+}
+
 /**
  * Sweeps `retired-binaries.json`, deletes any `*.old.<ts>` file whose Windows handle has closed,
  * and safely prunes empty leftover plugin directories (strictly skipping `agy-market`, directories
@@ -373,7 +499,7 @@ export function sweepRetiredBinaries(dataDir, { pluginsDir = '' } = {}) {
   let stillLocked = 0;
   if (hasLockedRemovals(dataDir)) {
     const ledger = join(dataDir, LOCKED_REMOVALS);
-    const records = JSON.parse(readFileSync(ledger, 'utf8'));
+    const records = readLockedRemovals(dataDir);
     const retry = [];
     for (const entry of records) {
       const { root, path } = entry;
@@ -398,7 +524,18 @@ export function sweepRetiredBinaries(dataDir, { pluginsDir = '' } = {}) {
   if (list.length > 0) {
     for (const oldPath of list) {
       const absOld = resolve(oldPath);
-      if (!existsSync(absOld)) {
+      let lst;
+      try {
+        lst = lstatSync(absOld, { throwIfNoEntry: false });
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          lst = undefined;
+        } else {
+          remaining.push(oldPath);
+          continue;
+        }
+      }
+      if (!lst) {
         removed++;
         removedDirs += pruneEmptyRetiredParentDirs(
           absOld,
@@ -407,8 +544,18 @@ export function sweepRetiredBinaries(dataDir, { pluginsDir = '' } = {}) {
         continue;
       }
       try {
-        unlinkSync(absOld);
-        removed++;
+        if (lst.isSymbolicLink()) {
+          if (!RETIRED_BINARY_RE.test(absOld)) continue;
+          removeSymlinkOrJunctionOnly(absOld);
+          removed++;
+        } else if (lst.isDirectory()) {
+          if (!RETIRED_BINARY_RE.test(absOld)) continue;
+          removedDirs += removeRetiredDirSafe(absOld);
+          removed++;
+        } else {
+          unlinkSync(absOld);
+          removed++;
+        }
         removedDirs += pruneEmptyRetiredParentDirs(
           absOld,
           resolveRetiredCleanupBounds(absOld, { absPluginsDir, absDisabledDir }),
@@ -568,7 +715,23 @@ export function syncDirectoryLockSafe({
   const absSrc = resolve(stagingBundleDir);
   const absDst = resolve(targetPluginDir);
 
-  const targetStat = lstatSync(absDst, { throwIfNoEntry: false });
+  const unreadable = new Map();
+  let targetStat;
+  try {
+    targetStat = withLockRetrySync(() => lstatSync(absDst, { throwIfNoEntry: false }));
+  } catch (err) {
+    if (LOCK_ERROR_CODES.has(err?.code)) {
+      unreadable.set('', err);
+      const msg = `[sync-dir] Skipping locked path ".": ${err?.code || ''} ${err?.message || err}`.trim();
+      if (typeof onWarning === 'function') {
+        onWarning(msg);
+      } else {
+        console.warn(msg);
+      }
+    } else {
+      throw err;
+    }
+  }
   const rootLink = targetStat?.isSymbolicLink();
   const isPreserved = createPreserveMatcher(preservePaths, absDst);
   const sourceFiles = listAllRelFiles(absSrc, { tolerateLockErrors: false });
@@ -576,21 +739,117 @@ export function syncDirectoryLockSafe({
   const incomingSet = new Set(incomingFiles);
   const deferredLinks = new Set();
   const directories = new Set();
-  const unreadable = new Map();
-  const existingFiles = rootLink ? [] : listAllRelFiles(absDst, {
+  const existingFiles = rootLink || unreadable.has('') ? [] : listAllRelFiles(absDst, {
     tolerateLockErrors: true, onWarning, deferredLinks, directories, unreadable,
   });
 
   const newlyRetired = [];
-  function retireLockedFile(file) {
+  function entryExistsOrLocked(p) {
+    try {
+      return Boolean(lstatSync(p, { throwIfNoEntry: false }));
+    } catch (err) {
+      return err?.code !== 'ENOENT';
+    }
+  }
+
+  function isConfirmedAbsentOnDisk(p) {
+    try {
+      return !lstatSync(p, { throwIfNoEntry: false });
+    } catch (err) {
+      return err?.code === 'ENOENT';
+    }
+  }
+
+  function allocateRetiredPath(basePath, reservedKeys) {
     let stamp = nowMs;
-    while (existsSync(`${file}.old.${stamp}`)) stamp++;
-    const retired = `${file}.old.${stamp}`;
+    while (true) {
+      const candidate = `${basePath}.old.${stamp}`;
+      if (
+        !entryExistsOrLocked(candidate) &&
+        !reservedKeys.has(normalizeLookupKey(candidate))
+      ) {
+        return candidate;
+      }
+      stamp++;
+    }
+  }
+
+  function restoreRetiredLedgerIfAbsent(retiredPath, prevList, hadFileBefore, prevKeys) {
+    if (!dataDir) return;
+    const targetKey = normalizeLookupKey(retiredPath);
+    if (prevKeys.has(targetKey)) return;
+    if (!isConfirmedAbsentOnDisk(retiredPath)) return;
+    const listPath = join(dataDir, 'retired-binaries.json');
+    const current = readRetiredBinariesList(dataDir).filter(
+      (p) => normalizeLookupKey(p) !== targetKey,
+    );
+    if (!hadFileBefore && prevList.length === 0 && current.length === 0) {
+      rmSync(listPath, { force: true });
+    } else {
+      writeRetiredBinariesList(dataDir, current);
+    }
+  }
+
+  function retireLockedFile(file) {
+    const listPath = dataDir ? join(dataDir, 'retired-binaries.json') : '';
+    const hadFileBefore = Boolean(listPath && existsSync(listPath));
+    const prevList = dataDir ? readRetiredBinariesList(dataDir) : [];
+    const prevKeys = new Set(prevList.map(normalizeLookupKey));
+    const reservedKeys = new Set([...prevKeys, ...newlyRetired.map(normalizeLookupKey)]);
+    const retired = allocateRetiredPath(file, reservedKeys);
     // Register before the rename so an interrupted sync cannot strand a locked binary.
-    // GC drops a missing path if the rename itself fails.
-    recordRetiredBinaries(dataDir, [retired]);
-    renameSync(file, retired);
+    // Roll back only this newly added entry if the rename fails and disk confirms ENOENT.
+    if (dataDir) recordRetiredBinaries(dataDir, [retired]);
+    try {
+      renameSync(file, retired);
+    } catch (err) {
+      restoreRetiredLedgerIfAbsent(retired, prevList, hadFileBefore, prevKeys);
+      throw err;
+    }
     newlyRetired.push(retired);
+  }
+
+  const movedAsideUnreadable = [];
+  function tryRetireLockedPathAside(relDir, absLocked) {
+    const listPath = dataDir ? join(dataDir, 'retired-binaries.json') : '';
+    const hadFileBefore = Boolean(listPath && existsSync(listPath));
+    const prevList = dataDir ? readRetiredBinariesList(dataDir) : [];
+    const prevKeys = new Set(prevList.map(normalizeLookupKey));
+    const reservedKeys = new Set([...prevKeys, ...newlyRetired.map(normalizeLookupKey)]);
+    const retired = allocateRetiredPath(absLocked, reservedKeys);
+    // Register before the rename so an interrupted sync cannot leak a retired directory.
+    if (dataDir) recordRetiredBinaries(dataDir, [retired]);
+    try {
+      renameSync(absLocked, retired);
+    } catch (err) {
+      restoreRetiredLedgerIfAbsent(retired, prevList, hadFileBefore, prevKeys);
+      return { ok: false, error: err };
+    }
+    newlyRetired.push(retired);
+    directories.delete(relDir);
+    movedAsideUnreadable.push({
+      relDir,
+      absOriginal: absLocked,
+      absRetired: retired,
+      prevList,
+      prevKeys,
+      hadFileBefore,
+    });
+    return { ok: true, retired };
+  }
+
+  function rollbackMovedAsideUnreadable() {
+    while (movedAsideUnreadable.length > 0) {
+      const item = movedAsideUnreadable.pop();
+      try {
+        renameSync(item.absRetired, item.absOriginal);
+        const idx = newlyRetired.lastIndexOf(item.absRetired);
+        if (idx >= 0) newlyRetired.splice(idx, 1);
+        restoreRetiredLedgerIfAbsent(item.absRetired, item.prevList, item.hadFileBefore, item.prevKeys);
+      } catch {
+        /* best effort: retired path remains tracked in retired-binaries.json for GC */
+      }
+    }
   }
 
   const hasPrevManaged = Array.isArray(previousManagedFiles);
@@ -605,29 +864,45 @@ export function syncDirectoryLockSafe({
   // Enumeration may skip locked runtime data, but cannot prove that an owned
   // obsolete entry disappeared or that a destination is clear below that path.
   const skippedLockedCacheFiles = new Set();
+  const overlappingCriticalUnreadable = [];
+  const overlappingNonCriticalUnreadable = [];
   for (const [dir, error] of unreadable) {
+    // Ignore historical `.old.<ts>` retired ghost items so they never block enable/sync.
+    if (isRetiredEntryPath(dir)) continue;
     const prefix = dir.toLowerCase();
-    const overlaps = rel => !prefix || rel.toLowerCase() === prefix || rel.toLowerCase().startsWith(prefix + '/');
-    if (skipUnreadableCacheDirs && prefix) {
-      // Try renaming the Windows delete-pending/locked subdir aside first so all incoming files can still restore cleanly.
-      const absLocked = join(absDst, dir);
-      let movedAside = false;
-      try {
-        renameSync(absLocked, `${absLocked}.old.${nowMs}`);
-        movedAside = true;
-      } catch {
-        /* still locked in place */
-      }
-      if (movedAside) continue;
-      if (NON_CRITICAL_REMNANT_DIR_RE.test(prefix)) {
-        for (const rel of incomingFiles) {
-          if (overlaps(rel)) skippedLockedCacheFiles.add(rel);
-        }
-        continue;
-      }
+    const overlaps = (rel) => !prefix || rel.toLowerCase() === prefix || rel.toLowerCase().startsWith(prefix + '/');
+    const overlapsIncoming = !prefix || incomingFiles.some(overlaps);
+    const overlapsPrevManaged = !overlapsIncoming && [...(prevManagedSet || [])].some((rel) => overlaps(rel) && !isPreserved(rel));
+    if (!overlapsIncoming && !overlapsPrevManaged) continue;
+
+    if (skipUnreadableCacheDirs && prefix && NON_CRITICAL_REMNANT_DIR_RE.test(prefix)) {
+      overlappingNonCriticalUnreadable.push({ dir, prefix, error, overlaps });
+    } else {
+      overlappingCriticalUnreadable.push({ dir, prefix, error, overlaps });
     }
-    if (incomingFiles.some(overlaps) || [...(prevManagedSet || [])].some(rel => overlaps(rel) && !isPreserved(rel))) {
-      throw error;
+  }
+
+  const lockedPendingDeletePaths = [];
+  let firstLockedPendingDeleteError = null;
+  for (const { dir, prefix, error } of overlappingCriticalUnreadable) {
+    if (skipUnreadableCacheDirs && prefix) {
+      const moved = tryRetireLockedPathAside(dir, join(absDst, dir));
+      if (moved.ok) continue;
+    }
+    lockedPendingDeletePaths.push(dir || '.');
+    if (!firstLockedPendingDeleteError) firstLockedPendingDeleteError = error;
+  }
+
+  if (lockedPendingDeletePaths.length > 0) {
+    rollbackMovedAsideUnreadable();
+    throw createLockedPendingDeleteError(lockedPendingDeletePaths, { cause: firstLockedPendingDeleteError });
+  }
+
+  for (const { dir, overlaps } of overlappingNonCriticalUnreadable) {
+    const moved = tryRetireLockedPathAside(dir, join(absDst, dir));
+    if (moved.ok) continue;
+    for (const rel of incomingFiles) {
+      if (overlaps(rel)) skippedLockedCacheFiles.add(rel);
     }
   }
 
@@ -676,47 +951,52 @@ export function syncDirectoryLockSafe({
     }
     dirsToRemove.add(rel);
   }
-  for (const rel of incomingFiles) {
-    // Check each ancestor before inspecting descendants of a local link.
-    let prefix = '';
-    for (const part of rel.split('/')) {
-      prefix = prefix ? posix.join(prefix, part) : part;
-      const actual = diskSpelling(prefix);
-      if (!deferredLinks.has(actual)) continue;
-      if (isPreserved(actual) || isPreserved(prefix)) skipCopy.add(rel);
-      else requireManaged(actual);
-      break;
-    }
-    if (skipCopy.has(rel)) continue;
-    for (let path = rel; path !== '.'; path = posix.dirname(path)) {
-      const actual = diskSpelling(path);
-      if (!reuseIdenticalFiles && actual !== path && posix.basename(path) !== posix.basename(actual)) {
-        caseRenames.set(actual, posix.basename(path));
+  try {
+    for (const rel of incomingFiles) {
+      // Check each ancestor before inspecting descendants of a local link.
+      let prefix = '';
+      for (const part of rel.split('/')) {
+        prefix = prefix ? posix.join(prefix, part) : part;
+        const actual = diskSpelling(prefix);
+        if (!deferredLinks.has(actual)) continue;
+        if (isPreserved(actual) || isPreserved(prefix)) skipCopy.add(rel);
+        else requireManaged(actual);
+        break;
       }
-      if (path === rel) {
-        if (directories.has(actual)) planDirectoryRemoval(actual);
-        if (prevManagedSet && !prevManagedSet.has(actual) && !existingSet.has(actual)) createExclusive.add(rel);
-        if (prevManagedSet && existingSet.has(actual) && !prevManagedSet.has(actual) && !isPreserved(actual) && !isPreserved(rel)) {
-          if (!recovering || !matchesRecoveryCopy(join(absDst, actual), join(absSrc, rel), recoveryStamps, rel, reuseIdenticalFiles)) {
-            unmanagedFileConflicts.add(actual);
-          } else if (reuseIdenticalFiles) {
-            skipCopy.add(rel);
-          }
+      if (skipCopy.has(rel)) continue;
+      for (let path = rel; path !== '.'; path = posix.dirname(path)) {
+        const actual = diskSpelling(path);
+        if (!reuseIdenticalFiles && actual !== path && posix.basename(path) !== posix.basename(actual)) {
+          caseRenames.set(actual, posix.basename(path));
         }
-        incomingSet.add(actual);
-        if (actual !== rel && isPreserved(actual)) skipCopy.add(rel);
-      } else if (existingSet.has(actual)) {
-        requireManaged(actual);
+        if (path === rel) {
+          if (directories.has(actual)) planDirectoryRemoval(actual);
+          if (prevManagedSet && !prevManagedSet.has(actual) && !existingSet.has(actual)) createExclusive.add(rel);
+          if (prevManagedSet && existingSet.has(actual) && !prevManagedSet.has(actual) && !isPreserved(actual) && !isPreserved(rel)) {
+            if (!recovering || !matchesRecoveryCopy(join(absDst, actual), join(absSrc, rel), recoveryStamps, rel, reuseIdenticalFiles)) {
+              unmanagedFileConflicts.add(actual);
+            } else if (reuseIdenticalFiles) {
+              skipCopy.add(rel);
+            }
+          }
+          incomingSet.add(actual);
+          if (actual !== rel && isPreserved(actual)) skipCopy.add(rel);
+        } else if (existingSet.has(actual)) {
+          requireManaged(actual);
+        }
       }
     }
+    if (unmanagedFileConflicts.size > 0) {
+      throw createUnmanagedFileConflictError(unmanagedFileConflicts);
+    }
+    if (deferredLinks.has(diskSpelling('.agy-market-receipt.json'))) {
+      throw createLayoutConflictError('Expected a regular plugin receipt');
+    }
+    beforeWrite?.();
+  } catch (err) {
+    rollbackMovedAsideUnreadable();
+    throw err;
   }
-  if (unmanagedFileConflicts.size > 0) {
-    throw createUnmanagedFileConflictError(unmanagedFileConflicts);
-  }
-  if (deferredLinks.has(diskSpelling('.agy-market-receipt.json'))) {
-    throw createLayoutConflictError('Expected a regular plugin receipt');
-  }
-  beforeWrite?.();
   if (rootLink) removeSymlinkOrJunctionOnly(absDst);
   mkdirSync(absDst, { recursive: true });
   if (!targetStat || rootLink) onRootCreated?.();
@@ -840,10 +1120,11 @@ export function syncDirectoryLockSafe({
   }
   if (prevManagedSet) pruneEmptyDirs(absDst);
 
+  const syncedManagedFiles = incomingFiles.filter((rel) => !skippedLockedCacheFiles.has(rel)).sort();
   return {
-    syncedFiles: incomingFiles.length,
+    syncedFiles: syncedManagedFiles.length,
     removedStale,
     retiredBinaries: newlyRetired,
-    managedFiles: [...incomingFiles].sort(),
+    managedFiles: syncedManagedFiles,
   };
 }

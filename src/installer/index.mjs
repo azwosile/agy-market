@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   cpSync,
@@ -10,8 +11,10 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -19,7 +22,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
   applyScopedIsolationRewrite,
   findCatalogEntryForLocal,
@@ -36,6 +39,7 @@ import {
 } from '../preflight/index.mjs';
 import { classifyActivationRequirement } from '../shared/activation.mjs';
 import { PLUGIN_ID, SELF_CATALOG_ID, toScopedPluginName } from '../shared/constants.mjs';
+import { DIR_REMOVE_LOCK_CODES, LOCK_ERROR_CODES } from '../shared/fs-lock.mjs';
 import { defaultProxyFetch } from '../shared/proxy-fetch.mjs';
 import { compareSemver, parseSemver } from '../shared/semver.mjs';
 import {
@@ -69,6 +73,7 @@ import {
   listAllRelFiles,
   recordLockedRemoval,
   recordRetiredBinaries,
+  regularFileStamp,
   removeSymlinkOrJunctionOnly,
   safeRemoveDirBestEffort,
   sweepRetiredBinaries,
@@ -104,9 +109,283 @@ export function getUpdateEscalation(plugin, preflight, archiveSha256 = plugin.di
   return { ...escalation, approvalKey };
 }
 
-const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const MOVE_FALLBACK_CODES = new Set(['EXDEV', 'EBUSY', 'EPERM', 'EACCES', 'EEXIST', 'ENOTEMPTY']);
 const RETIRED_BINARY_RE = /\.old\.\d{10,}$/;
+const NON_CRITICAL_REMNANT_DIR_RE = /(?:^|\/)(?:\.bundle-cache|\.cache|cache|logs|tmp|temp|__pycache__|\.github|docs|test|tests|examples)(?:\/|$)/i;
+const MAX_INLINE_LOCKED_PATHS = 10;
+
+function createLockedPendingDeleteError(paths, options) {
+  const lockedPaths = [...new Set(
+    [...paths]
+      .filter((p) => typeof p === 'string' && p.length > 0)
+      .map((p) => p.replace(/\\/g, '/')),
+  )].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const finalPaths = lockedPaths.length > 0 ? lockedPaths : ['.'];
+  const shown = finalPaths.slice(0, MAX_INLINE_LOCKED_PATHS);
+  const omitted = finalPaths.length - shown.length;
+  const listed = shown.map((p) => `"${p}"`).join(', ') + (omitted > 0 ? `, +${omitted} more` : '');
+  const msg = `ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE: Plugin directory locked or pending deletion (${listed}). Quit and restart Antigravity completely to release background process handles, then retry.`;
+  const err = options === undefined ? new Error(msg) : new Error(msg, options);
+  err.code = 'ERR_PLUGIN_DIR_LOCKED_PENDING_DELETE';
+  err.lockedPaths = finalPaths;
+  err.restartRequired = true;
+  return err;
+}
+
+function entryExistsOrLocked(p) {
+  try {
+    return Boolean(lstatSync(p, { throwIfNoEntry: false }));
+  } catch (err) {
+    // ENOENT => absent; LOCK_ERROR_CODES (including STATUS_DELETE_PENDING) and other errors => fail-closed occupied.
+    return err?.code !== 'ENOENT';
+  }
+}
+
+function isConfirmedAbsentOnDisk(p) {
+  return !entryExistsOrLocked(p);
+}
+
+function tryLstatSync(p, options = { throwIfNoEntry: false }) {
+  try {
+    return { stat: lstatSync(p, options), error: null };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { stat: undefined, error: null };
+    return { stat: undefined, error: err };
+  }
+}
+
+function tryRegularFileStamp(p) {
+  try {
+    return regularFileStamp(p);
+  } catch {
+    return null;
+  }
+}
+
+function tryRecordLockedRemoval(dataDir, root, filePath) {
+  try {
+    recordLockedRemoval(dataDir, root, filePath);
+  } catch {
+    /* best-effort ledger fallback when path/root is already delete-pending */
+  }
+}
+
+function isPathSymlinkOrJunction(fullPath, lst = null) {
+  const stat = lst || tryLstatSync(fullPath).stat;
+  if (!stat) return false;
+  if (stat.isSymbolicLink()) return true;
+  if (process.platform === 'win32' && stat.isDirectory()) {
+    const abs = resolve(fullPath);
+    const parent = dirname(abs);
+    if (parent !== abs) {
+      return isDirectorySymlinkOrJunction(parent, basename(abs)).isSymlink;
+    }
+  }
+  return false;
+}
+
+function allocateUniqueRetiredPath(filePath, dataDir, nowMs, preExistingSet = null, reservedInRun = null) {
+  const alreadyRegistered = readRetiredBinariesSet(dataDir);
+  let stamp = nowMs;
+  for (;;) {
+    const cand = `${filePath}.old.${stamp}`;
+    const normCand = normalizeLedgerPath(cand);
+    if (
+      !entryExistsOrLocked(cand) &&
+      !alreadyRegistered.has(normCand) &&
+      !(preExistingSet && preExistingSet.has(normCand)) &&
+      !(reservedInRun && reservedInRun.has(normCand))
+    ) {
+      if (reservedInRun) reservedInRun.add(normCand);
+      return cand;
+    }
+    stamp++;
+  }
+}
+
+function normalizeLedgerPath(p) {
+  const abs = resolve(String(p || ''));
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function isInsideNormalizedRoot(normRoot, normChild) {
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  const prefix = normRoot.endsWith(sep) ? normRoot : normRoot + sep;
+  return normChild.startsWith(prefix);
+}
+
+function readRetiredBinariesSet(dataDir) {
+  const listPath = join(dataDir, 'retired-binaries.json');
+  if (!existsSync(listPath)) return new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(listPath, 'utf8'));
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((x) => typeof x === 'string' && x.trim()).map(normalizeLedgerPath));
+  } catch {
+    return new Set();
+  }
+}
+
+function unrecordRetiredBinaries(dataDir, pathsToRemove = [], { preExisting = null, newlyRegistered = null } = {}) {
+  if (!Array.isArray(pathsToRemove) || pathsToRemove.length === 0) return;
+  const listPath = join(dataDir, 'retired-binaries.json');
+  if (!existsSync(listPath)) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(listPath, 'utf8'));
+    if (!Array.isArray(parsed)) return;
+  } catch {
+    return;
+  }
+  const drop = new Set();
+  for (const p of pathsToRemove) {
+    if (typeof p !== 'string' || !p.trim()) continue;
+    const norm = normalizeLedgerPath(p);
+    if (preExisting && preExisting.has(norm)) continue;
+    if (newlyRegistered && !newlyRegistered.has(norm)) continue;
+    // Only remove entries newly registered by this operation when disk lstatSync confirms ENOENT.
+    if (!isConfirmedAbsentOnDisk(p)) continue;
+    drop.add(norm);
+  }
+  if (drop.size === 0) return;
+  const next = parsed.filter((p) => typeof p === 'string' && !drop.has(normalizeLedgerPath(p)));
+  if (next.length === parsed.length) return;
+  const tempPath = `${listPath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify([...new Set(next)], null, 2)}\n`, 'utf8');
+    withLockRetrySync(() => renameSync(tempPath, listPath));
+  } finally {
+    rmSync(tempPath, { force: true });
+  }
+}
+
+function unrecordLockedRemovals(dataDir, pathsToRemove = []) {
+  if (!dataDir || !Array.isArray(pathsToRemove) || pathsToRemove.length === 0) return;
+  const ledgerPath = join(dataDir, 'locked-removals.json');
+  if (!existsSync(ledgerPath)) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    if (!Array.isArray(parsed)) return;
+  } catch {
+    return;
+  }
+  const drop = new Set(
+    pathsToRemove
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map(normalizeLedgerPath),
+  );
+  if (drop.size === 0) return;
+  const next = parsed.filter((item) => {
+    if (!item || typeof item.path !== 'string') return false;
+    return !drop.has(normalizeLedgerPath(item.path));
+  });
+  if (next.length === parsed.length) return;
+  if (next.length === 0) {
+    try {
+      withLockRetrySync(() => rmSync(ledgerPath, { force: true }));
+    } catch {
+      /* best-effort cleanup */
+    }
+    return;
+  }
+  const tempPath = `${ledgerPath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    withLockRetrySync(() => renameSync(tempPath, ledgerPath));
+  } finally {
+    rmSync(tempPath, { force: true });
+  }
+}
+
+function readLockedRemovalsForRoot(dataDir, rootDir) {
+  const map = new Map();
+  const ledgerPath = join(dataDir, 'locked-removals.json');
+  if (!existsSync(ledgerPath)) return map;
+  let rootSt;
+  try {
+    rootSt = lstatSync(rootDir, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    return map;
+  }
+  if (!rootSt || rootSt.isSymbolicLink() || !rootSt.isDirectory()) return map;
+  const expectedRootId = `${rootSt.dev}:${rootSt.ino}`;
+  const normRoot = normalizeLedgerPath(rootDir);
+  let records;
+  try {
+    records = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    if (!Array.isArray(records)) return map;
+  } catch {
+    return map;
+  }
+  for (const item of records) {
+    if (!item || typeof item.path !== 'string' || typeof item.root !== 'string') continue;
+    if (normalizeLedgerPath(item.root) !== normRoot) continue;
+    if (item.rootId !== expectedRootId) continue;
+    map.set(normalizeLedgerPath(item.path), item);
+  }
+  return map;
+}
+
+function collectRegisteredAncestorDirs(rootDir, registeredNormPaths) {
+  const ancestors = new Set();
+  const normRoot = normalizeLedgerPath(rootDir);
+  for (const normPath of registeredNormPaths) {
+    if (!isInsideNormalizedRoot(normRoot, normPath)) continue;
+    let cur = dirname(normPath);
+    while (cur && isInsideNormalizedRoot(normRoot, cur)) {
+      ancestors.add(cur);
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  return ancestors;
+}
+
+function filesHaveSameContent(fileA, fileB) {
+  const stA = statSync(fileA);
+  const stB = statSync(fileB);
+  if (stA.size !== stB.size) return false;
+  if (stA.size === 0) return true;
+  const bufA = Buffer.allocUnsafe(65536);
+  const bufB = Buffer.allocUnsafe(65536);
+  const fdA = openSync(fileA, 'r');
+  try {
+    const fdB = openSync(fileB, 'r');
+    try {
+      let offset = 0;
+      while (offset < stA.size) {
+        const len = Math.min(bufA.length, stA.size - offset);
+        const nA = readSync(fdA, bufA, 0, len, offset);
+        const nB = readSync(fdB, bufB, 0, len, offset);
+        if (nA !== nB || nA === 0) return false;
+        if (!bufA.subarray(0, nA).equals(bufB.subarray(0, nB))) return false;
+        offset += nA;
+      }
+      return true;
+    } finally {
+      closeSync(fdB);
+    }
+  } finally {
+    closeSync(fdA);
+  }
+}
+
+function tryMoveDirToStagingTrash(dirPath, { dataDir, nowMs, renameFn, prefix = 'trash' }) {
+  const stagingDir = join(dataDir, 'staging');
+  mkdirSync(stagingDir, { recursive: true });
+  const trashPath = join(stagingDir, `${prefix}-${nowMs}-${randomUUID()}`);
+  try {
+    renameFn(dirPath, trashPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { moved: true, error: null };
+    return { moved: false, error: err };
+  }
+  safeRemoveDirBestEffort(trashPath);
+  return { moved: true, error: null };
+}
 
 function stripDisabledFlagFromManifest(pluginDir) {
   const manifestPath = join(pluginDir, 'plugin.json');
@@ -249,9 +528,17 @@ function snapshotBackupSafe(srcDir, dstDir, { previousManagedFiles, incomingFile
 }
 
 /**
- * Lock-safe fallback cleanup when `rmSync(activeDir)` fails on Windows due to a running process
- * holding open handles on binaries or the plugin's CWD. Removes `plugin.json` first so the host
- * unloads the plugin, retires locked files to `*.old.<ts>`, and records them for boot GC.
+ * Lock-safe fallback cleanup on Windows NTFS when a running process holds open handles
+ * on binaries, watched files, or the plugin's CWD.
+ *
+ * Uses NTFS `rename-before-delete` so original paths never enter `STATUS_DELETE_PENDING`:
+ * - Subdirectories are NEVER removed in-place via `rmSync`/`rmdirSync`; instead we attempt a
+ *   same-volume `rename` into `dataDir/staging/` and delete the moved copy there. If `rename`
+ *   fails due to an active handle, the healthy directory shell is preserved while files inside
+ *   are gently retired/swept.
+ * - Files (including `plugin.json`) are registered in `retired-binaries.json` BEFORE renaming
+ *   to `*.old.<ts>`, followed by best-effort `unlink` on the retired path (or `locked-removals.json`
+ *   fallback if `rename` itself fails).
  */
 function cleanupLockedPluginDir({
   targetDir,
@@ -259,25 +546,128 @@ function cleanupLockedPluginDir({
   nowMs = Date.now(),
   unlinkFn = unlinkSync,
   renameFn = renameSync,
+  hasCustomUnlinkOverride = unlinkFn !== unlinkSync,
 }) {
   const retired = [];
-  if (!existsSync(targetDir)) return retired;
+  const { stat: rootSt, error: rootErr } = tryLstatSync(targetDir);
+  if (rootErr || !rootSt) return retired;
+  if (!rootSt.isDirectory() || isPathSymlinkOrJunction(targetDir, rootSt)) {
+    return retired;
+  }
 
-  // Priority unload: remove manifest & entry configs first so host immediately drops the plugin
-  for (const priorityRel of ['plugin.json', 'hooks.json', 'mcp_config.json']) {
-    const p = join(targetDir, priorityRel);
-    if (!existsSync(p)) continue;
-    try {
-      unlinkFn(p);
-    } catch (err) {
-      if (LOCK_ERROR_CODES.has(err?.code)) {
-        const retiredPath = `${p}.old.${nowMs}`;
-        try {
-          renameFn(p, retiredPath);
-          retired.push(retiredPath);
-        } catch {
-          /* leave for next sweep */
+  const initialRegisteredRetired = readRetiredBinariesSet(dataDir);
+  const newlyRegisteredInOp = new Set();
+  const reservedRetiredInOp = new Set();
+  const cleanedFromLedger = [];
+  const useCustomUnlinkFirst = Boolean(hasCustomUnlinkOverride);
+  const allowUnlinkFallbackOnMockRename = renameFn !== renameSync;
+
+  function allocateRetiredPath(filePath) {
+    return allocateUniqueRetiredPath(
+      filePath,
+      dataDir,
+      nowMs,
+      initialRegisteredRetired,
+      reservedRetiredInOp,
+    );
+  }
+
+  function registerNewlyRetired(retiredPath) {
+    const norm = normalizeLedgerPath(retiredPath);
+    if (!initialRegisteredRetired.has(norm)) {
+      newlyRegisteredInOp.add(norm);
+    }
+    recordRetiredBinaries(dataDir, [retiredPath]);
+  }
+
+  function retireOrRemoveFile(filePath, { throwUnexpected = false } = {}) {
+    const { stat: fileSt, error: statErr } = tryLstatSync(filePath);
+    if (statErr) {
+      if (LOCK_ERROR_CODES.has(statErr.code)) return;
+      if (throwUnexpected) throw statErr;
+      return;
+    }
+    if (!fileSt) return;
+    if (fileSt.isSymbolicLink()) {
+      try {
+        removeSymlinkOrJunctionOnly(filePath);
+      } catch (err) {
+        if (err?.code !== 'ENOENT' && !LOCK_ERROR_CODES.has(err?.code) && throwUnexpected) {
+          throw err;
         }
+      }
+      return;
+    }
+
+    if (useCustomUnlinkFirst) {
+      try {
+        unlinkFn(filePath);
+        return;
+      } catch (err) {
+        if (err?.code === 'ENOENT') return;
+        if (!LOCK_ERROR_CODES.has(err?.code)) {
+          if (throwUnexpected) throw err;
+          return;
+        }
+        if (isConfirmedAbsentOnDisk(filePath)) return;
+        const retiredPath = allocateRetiredPath(filePath);
+        registerNewlyRetired(retiredPath);
+        try {
+          renameFn(filePath, retiredPath);
+          retired.push(retiredPath);
+        } catch (renameErr) {
+          cleanedFromLedger.push(retiredPath);
+          if (LOCK_ERROR_CODES.has(renameErr?.code)) {
+            tryRecordLockedRemoval(dataDir, targetDir, filePath);
+          } else if (renameErr?.code !== 'ENOENT' && throwUnexpected) {
+            throw renameErr;
+          }
+        }
+        return;
+      }
+    }
+
+    const retiredPath = allocateRetiredPath(filePath);
+    registerNewlyRetired(retiredPath);
+    try {
+      renameFn(filePath, retiredPath);
+    } catch (renameErr) {
+      cleanedFromLedger.push(retiredPath);
+      if (renameErr?.code === 'ENOENT') return;
+      if (LOCK_ERROR_CODES.has(renameErr?.code)) {
+        if (allowUnlinkFallbackOnMockRename) {
+          try {
+            unlinkFn(filePath);
+            return;
+          } catch (unlinkErr) {
+            if (unlinkErr?.code === 'ENOENT') return;
+            if (LOCK_ERROR_CODES.has(unlinkErr?.code)) {
+              tryRecordLockedRemoval(dataDir, targetDir, filePath);
+              return;
+            }
+            if (throwUnexpected) throw unlinkErr;
+            return;
+          }
+        }
+        tryRecordLockedRemoval(dataDir, targetDir, filePath);
+        return;
+      }
+      if (throwUnexpected) throw renameErr;
+      return;
+    }
+
+    try {
+      unlinkFn(retiredPath);
+      if (isConfirmedAbsentOnDisk(retiredPath)) {
+        cleanedFromLedger.push(retiredPath);
+      } else {
+        retired.push(retiredPath);
+      }
+    } catch (unlinkErr) {
+      if (unlinkErr?.code === 'ENOENT' && isConfirmedAbsentOnDisk(retiredPath)) {
+        cleanedFromLedger.push(retiredPath);
+      } else {
+        retired.push(retiredPath);
       }
     }
   }
@@ -297,7 +687,7 @@ function cleanupLockedPluginDir({
       } catch {
         continue;
       }
-      if (lst.isSymbolicLink()) {
+      if (lst.isSymbolicLink() || isPathSymlinkOrJunction(full, lst)) {
         try {
           removeSymlinkOrJunctionOnly(full);
         } catch {
@@ -306,44 +696,71 @@ function cleanupLockedPluginDir({
         continue;
       }
       if (lst.isDirectory()) {
+        if (!useCustomUnlinkFirst) {
+          const movedOut = tryMoveDirToStagingTrash(full, { dataDir, nowMs, renameFn, prefix: 'locked-sub' });
+          if (movedOut.moved) continue;
+        }
+        if (RETIRED_BINARY_RE.test(name) && initialRegisteredRetired.has(normalizeLedgerPath(full))) {
+          continue;
+        }
         walkAndSweep(full);
+        // Never invoke rmSync/rmdirSync in-place on subdirectories inside targetDir;
+        // only move an emptied subdirectory out to staging via rename.
         try {
           if (readdirSync(full).length === 0) {
-            rmSync(full, { recursive: true, force: true });
+            tryMoveDirToStagingTrash(full, { dataDir, nowMs, renameFn, prefix: 'locked-sub' });
           }
         } catch {
-          /* directory handle still held */
+          /* directory handle still held; preserve healthy shell */
         }
         continue;
       }
       if (RETIRED_BINARY_RE.test(name)) continue;
-      try {
-        unlinkFn(full);
-      } catch (err) {
-        if (LOCK_ERROR_CODES.has(err?.code) && existsSync(full)) {
-          const retiredPath = `${full}.old.${nowMs}`;
-          try {
-            renameFn(full, retiredPath);
-            retired.push(retiredPath);
-          } catch (renameError) {
-            if (LOCK_ERROR_CODES.has(renameError?.code)) recordLockedRemoval(dataDir, targetDir, full);
-            else if (renameError?.code !== 'ENOENT') throw renameError;
-          }
-        }
-      }
+      retireOrRemoveFile(full, { throwUnexpected: true });
     }
   }
 
-  walkAndSweep(targetDir);
-  if (retired.length > 0) {
-    recordRetiredBinaries(dataDir, retired);
-  }
   try {
-    if (existsSync(targetDir) && readdirSync(targetDir).length === 0) {
-      rmSync(targetDir, { recursive: true, force: true });
+    // Priority unload: isolate/remove manifest & entry configs first so host drops the plugin immediately
+    for (const priorityRel of ['plugin.json', 'hooks.json', 'mcp_config.json']) {
+      const p = join(targetDir, priorityRel);
+      const { stat: lst, error: statErr } = tryLstatSync(p);
+      if (statErr || !lst) continue;
+      if (lst.isSymbolicLink() || isPathSymlinkOrJunction(p, lst)) {
+        try {
+          removeSymlinkOrJunctionOnly(p);
+        } catch {
+          /* ignore */
+        }
+        continue;
+      }
+      if (lst.isDirectory()) continue;
+      retireOrRemoveFile(p);
+    }
+    walkAndSweep(targetDir);
+  } finally {
+    if (cleanedFromLedger.length > 0) {
+      unrecordRetiredBinaries(dataDir, cleanedFromLedger, {
+        preExisting: initialRegisteredRetired,
+        newlyRegistered: newlyRegisteredInOp,
+      });
+    }
+  }
+
+  // Never call rmSync/rmdirSync in-place on targetDir itself: move out via staging only if empty.
+  try {
+    const { stat: postRootSt, error: postRootErr } = tryLstatSync(targetDir);
+    if (
+      !postRootErr &&
+      postRootSt &&
+      postRootSt.isDirectory() &&
+      !isPathSymlinkOrJunction(targetDir, postRootSt) &&
+      readdirSync(targetDir).length === 0
+    ) {
+      tryMoveDirToStagingTrash(targetDir, { dataDir, nowMs, renameFn, prefix: 'locked-root' });
     }
   } catch {
-    /* root CWD handle held until client restart */
+    /* root CWD handle held until client restart; preserve healthy shell */
   }
   return retired;
 }
@@ -476,7 +893,14 @@ function toggleUnderLock({
     let lockedOnDisable = false;
     let retiredBinaries = [];
 
-    if (lstatSync(parkedPath, { throwIfNoEntry: false })) {
+    const parkedCheck = tryLstatSync(parkedPath);
+    if (parkedCheck.error) {
+      if (LOCK_ERROR_CODES.has(parkedCheck.error.code)) {
+        throw createLockedPendingDeleteError([safeDir], { cause: parkedCheck.error });
+      }
+      throw parkedCheck.error;
+    }
+    if (parkedCheck.stat) {
       throw new Error(`ERR_TARGET_DIR_EXISTS: A parked copy of "${safeDir}" already exists`);
     }
 
@@ -484,30 +908,91 @@ function toggleUnderLock({
       const stagingDir = join(dataDir, 'staging');
       mkdirSync(stagingDir, { recursive: true });
       const staging = mkdtempSync(join(stagingDir, 'parking-'));
+      const registeredRetired = readRetiredBinariesSet(dataDir);
       try {
-        cpSync(source, staging, { recursive: true, filter: path => {
-          if (RETIRED_BINARY_RE.test(path)) return false;
-          let st;
-          try {
-            st = lstatSync(path);
-          } catch (err) {
-            if (LOCK_ERROR_CODES.has(err?.code) || err?.code === 'ENOENT') return false;
-            throw err;
-          }
-          if (st.isSymbolicLink()) throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Cannot park a nested symbolic link by copying: ' + path);
-          if (st.isDirectory()) {
-            try {
-              readdirSync(path);
-            } catch (err) {
-              if (LOCK_ERROR_CODES.has(err?.code)) return false;
-              throw err;
+        cpSync(source, staging, {
+          recursive: true,
+          filter: path => {
+            if (RETIRED_BINARY_RE.test(path) && registeredRetired.has(normalizeLedgerPath(path))) {
+              return false;
             }
-          }
-          return true;
-        } });
+            const st = withLockRetrySync(() => lstatSync(path));
+            if (st.isSymbolicLink()) {
+              throw new Error('ERR_PLUGIN_LAYOUT_CONFLICT: Cannot park a nested symbolic link by copying: ' + path);
+            }
+            if (st.isDirectory()) {
+              withLockRetrySync(() => readdirSync(path));
+            }
+            return true;
+          },
+        });
+        if (!existsSync(join(staging, 'plugin.json'))) {
+          throw new Error(`ERR_PLUGIN_DISABLE_FAILED: Staged backup for "${safeDir}" is incomplete (missing plugin.json).`);
+        }
         renameSync(staging, parkedPath);
       } finally {
         safeRemoveDirBestEffort(staging);
+      }
+    };
+    const unloadActiveManifest = () => {
+      const manifestPath = join(activePath, 'plugin.json');
+      const initialRegistered = readRetiredBinariesSet(dataDir);
+      const newlyRegistered = new Set();
+      if (typeof unlinkOverride === 'function') {
+        try {
+          withLockRetrySync(() => unlinkFn(manifestPath));
+          return [];
+        } catch (unlinkErr) {
+          if (!LOCK_ERROR_CODES.has(unlinkErr?.code)) throw unlinkErr;
+          const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
+          newlyRegistered.add(normalizeLedgerPath(retiredPath));
+          recordRetiredBinaries(dataDir, [retiredPath]);
+          try {
+            withLockRetrySync(() => renameFn(manifestPath, retiredPath));
+            return [retiredPath];
+          } catch (renameErr) {
+            unrecordRetiredBinaries(dataDir, [retiredPath], {
+              preExisting: initialRegistered,
+              newlyRegistered,
+            });
+            throw renameErr;
+          }
+        }
+      }
+
+      // NTFS rename-before-delete: isolate plugin.json via ledger-first rename before best-effort
+      // unlink so activePath/plugin.json never enters STATUS_DELETE_PENDING.
+      const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
+      newlyRegistered.add(normalizeLedgerPath(retiredPath));
+      recordRetiredBinaries(dataDir, [retiredPath]);
+      try {
+        withLockRetrySync(() => renameSync(manifestPath, retiredPath));
+      } catch (renameErr) {
+        unrecordRetiredBinaries(dataDir, [retiredPath], {
+          preExisting: initialRegistered,
+          newlyRegistered,
+        });
+        throw renameErr;
+      }
+      try {
+        unlinkFn(retiredPath);
+        if (isConfirmedAbsentOnDisk(retiredPath)) {
+          unrecordRetiredBinaries(dataDir, [retiredPath], {
+            preExisting: initialRegistered,
+            newlyRegistered,
+          });
+          return [];
+        }
+        return [retiredPath];
+      } catch (unlinkErr) {
+        if (unlinkErr?.code === 'ENOENT' && isConfirmedAbsentOnDisk(retiredPath)) {
+          unrecordRetiredBinaries(dataDir, [retiredPath], {
+            preExisting: initialRegistered,
+            newlyRegistered,
+          });
+          return [];
+        }
+        return [retiredPath];
       }
     };
     const activeLinkInfo = isDirectorySymlinkOrJunction(pluginsDir, safeDir);
@@ -526,28 +1011,51 @@ function toggleUnderLock({
         if (!MOVE_FALLBACK_CODES.has(err?.code)) {
           throw err;
         }
-        copyToVault(activeLinkInfo.realPath);
-        // Unload before recursive removal can delete any of the still-active plugin's files.
+        copyToVault(activePath);
+        // Unload before touching any other active files. This is the single commit point:
+        // any failure here rolls back parkedPath so UI and disk never split-brain.
+        let manifestRetired = [];
         try {
-          withLockRetrySync(() => unlinkFn(join(activePath, 'plugin.json')));
-        } catch (err) {
-          rmSync(parkedPath, { recursive: true, force: true });
-          throw new Error(`ERR_PLUGIN_DISABLE_FAILED: Cannot unload "${safeDir}". Close the process holding plugin.json and retry.`, { cause: err });
-        }
-        try {
-          rmFn(activePath, { recursive: true, force: true });
-        } catch (rmErr) {
-          if (!LOCK_ERROR_CODES.has(rmErr?.code)) {
-            throw rmErr;
+          manifestRetired = unloadActiveManifest();
+        } catch (unloadErr) {
+          try {
+            withLockRetrySync(() => rmSync(parkedPath, { recursive: true, force: true }));
+          } catch {
+            safeRemoveDirBestEffort(parkedPath);
           }
+          throw new Error(`ERR_PLUGIN_DISABLE_FAILED: Cannot unload "${safeDir}". Close the process holding plugin.json and retry.`, { cause: unloadErr });
+        }
+
+        const runLockedCleanup = () => {
           lockedOnDisable = true;
-          retiredBinaries = cleanupLockedPluginDir({
+          const cleanedRetired = cleanupLockedPluginDir({
             targetDir: activePath,
             dataDir,
             nowMs,
             unlinkFn,
             renameFn: renameSync,
+            hasCustomUnlinkOverride: typeof unlinkOverride === 'function',
           });
+          retiredBinaries = [...new Set([...manifestRetired, ...cleanedRetired])];
+        };
+
+        // When rename(activePath, parkedPath) failed with a lock error (not EXDEV), skip recursive
+        // rmFn(activePath) completely so NTFS never creates STATUS_DELETE_PENDING / ENOTEMPTY.
+        if (LOCK_ERROR_CODES.has(err?.code)) {
+          runLockedCleanup();
+        } else {
+          try {
+            rmFn(activePath, { recursive: true, force: true });
+            if (manifestRetired.length > 0) {
+              lockedOnDisable = true;
+              retiredBinaries = manifestRetired;
+            }
+          } catch (rmErr) {
+            if (!DIR_REMOVE_LOCK_CODES.has(rmErr?.code)) {
+              throw rmErr;
+            }
+            runLockedCleanup();
+          }
         }
       }
     }
@@ -604,74 +1112,171 @@ function toggleUnderLock({
   const parkedLinkInfo = isDirectorySymlinkOrJunction(disabledDir, safeDir);
 
   function isOnlyPluginRemnantFiles(rootDir, referenceDir) {
+    const { stat: rootSt, error: rootErr } = tryLstatSync(rootDir);
+    if (rootErr) return false;
+    if (!rootSt) return true;
+    if (!rootSt.isDirectory() || isPathSymlinkOrJunction(rootDir, rootSt)) return false;
+
     let entries;
     try {
       entries = readdirSync(rootDir);
-    } catch {
+    } catch (err) {
+      if (err?.code === 'ENOENT') return true;
       return false;
     }
+    const registeredRetired = readRetiredBinariesSet(dataDir);
+    const lockedRemovals = readLockedRemovalsForRoot(dataDir, rootDir);
+    const registeredAncestors = collectRegisteredAncestorDirs(rootDir, [
+      ...registeredRetired,
+      ...lockedRemovals.keys(),
+    ]);
+
+    const isKnownUnreadableDir = (rel, normFull) => {
+      if (registeredRetired.has(normFull) || registeredAncestors.has(normFull)) return true;
+      const { stat: refSt, error: refErr } = tryLstatSync(join(referenceDir, rel));
+      if (refErr || !refSt) return false;
+      return !refSt.isSymbolicLink() && refSt.isDirectory();
+    };
+
+    const isKnownUnreadableEntry = (rel, normFull) => {
+      if (registeredRetired.has(normFull) || lockedRemovals.has(normFull) || registeredAncestors.has(normFull)) {
+        return true;
+      }
+      const { stat: refSt, error: refErr } = tryLstatSync(join(referenceDir, rel));
+      if (refErr || !refSt) return false;
+      return !refSt.isSymbolicLink();
+    };
+
     const stack = entries.map((name) => name);
     while (stack.length > 0) {
       const rel = stack.pop();
       const full = join(rootDir, rel);
+      const normFull = normalizeLedgerPath(full);
       let st;
       try {
         st = lstatSync(full);
       } catch (err) {
-        if (err?.code === 'ENOENT' || LOCK_ERROR_CODES.has(err?.code)) continue;
+        if (err?.code === 'ENOENT') continue;
+        if (LOCK_ERROR_CODES.has(err?.code) && isKnownUnreadableEntry(rel, normFull)) continue;
         return false;
       }
-      if (st.isSymbolicLink()) return false;
+      if (st.isSymbolicLink() || isPathSymlinkOrJunction(full, st)) return false;
       if (st.isDirectory()) {
+        if (RETIRED_BINARY_RE.test(full) && registeredRetired.has(normFull)) {
+          continue;
+        }
         let kids;
         try {
           kids = readdirSync(full);
         } catch (err) {
-          if (err?.code === 'ENOENT' || LOCK_ERROR_CODES.has(err?.code)) continue;
+          if (err?.code === 'ENOENT') continue;
+          if (LOCK_ERROR_CODES.has(err?.code) && isKnownUnreadableDir(rel, normFull)) continue;
           return false;
         }
         for (const k of kids) stack.push(join(rel, k));
         continue;
       }
-      if (RETIRED_BINARY_RE.test(rel)) continue;
-      if (!existsSync(join(referenceDir, rel))) return false;
+      if (st.isFile() && RETIRED_BINARY_RE.test(rel) && registeredRetired.has(normFull)) {
+        continue;
+      }
+      const lockedEntry = lockedRemovals.get(normFull);
+      if (lockedEntry && st.isFile()) {
+        const liveStamp = tryRegularFileStamp(full);
+        if (liveStamp && liveStamp === lockedEntry.stamp) continue;
+        return false;
+      }
+      const refPath = join(referenceDir, rel);
+      const { stat: refSt, error: refErr } = tryLstatSync(refPath);
+      if (refErr || !refSt || refSt.isSymbolicLink() || !refSt.isFile()) return false;
+      try {
+        if (!filesHaveSameContent(full, refPath)) return false;
+      } catch {
+        return false;
+      }
     }
     return true;
   }
 
   function checkRestoreTarget() {
-    if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
-    // If activePath has no plugin.json AND contains only remnant files belonging to the parked
-    // plugin (or empty/locked Windows delete-pending dirs), sweep/retire it safely before unpark.
-    // Never delete unrelated user-created files in an occupied directory.
-    if (!existsSync(join(activePath, 'plugin.json')) && isOnlyPluginRemnantFiles(activePath, parkedPath)) {
-      cleanupLockedPluginDir({
-        targetDir: activePath,
-        dataDir,
-        nowMs,
-        unlinkFn,
-        renameFn: renameSync,
-      });
-      if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
-      try {
-        const stagingDir = join(dataDir, 'staging');
-        mkdirSync(stagingDir, { recursive: true });
-        const retiredDir = join(stagingDir, `remnant-${safeDir}-${nowMs}`);
-        renameSync(activePath, retiredDir);
-        safeRemoveDirBestEffort(retiredDir);
-        if (!lstatSync(activePath, { throwIfNoEntry: false })) return false;
-      } catch {
-        /* root dir itself is held or cross-device; fall through to lock-safe in-place copy */
+    const initial = tryLstatSync(activePath);
+    if (initial.error) {
+      if (LOCK_ERROR_CODES.has(initial.error.code)) {
+        throw createLockedPendingDeleteError(['.'], { cause: initial.error });
       }
+      throw initial.error;
     }
-    if (!isRetiredPluginRemnant(activePath, dataDir)) {
+    if (!initial.stat) return false;
+    if (!initial.stat.isDirectory() || isPathSymlinkOrJunction(activePath, initial.stat)) {
+      throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
+    }
+    // Fail-closed: if activePath still has plugin.json or any unverified user file / unknown
+    // unreadable directory, refuse to touch activePath or delete parkedPath.
+    if (existsSync(join(activePath, 'plugin.json')) || !isOnlyPluginRemnantFiles(activePath, parkedPath)) {
+      throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
+    }
+    cleanupLockedPluginDir({
+      targetDir: activePath,
+      dataDir,
+      nowMs,
+      unlinkFn,
+      renameFn: renameSync,
+      hasCustomUnlinkOverride: typeof unlinkOverride === 'function',
+    });
+    const afterCleanup = tryLstatSync(activePath);
+    if (afterCleanup.error) {
+      if (LOCK_ERROR_CODES.has(afterCleanup.error.code)) {
+        throw createLockedPendingDeleteError(['.'], { cause: afterCleanup.error });
+      }
+      throw afterCleanup.error;
+    }
+    if (!afterCleanup.stat) return false;
+    if (!afterCleanup.stat.isDirectory() || isPathSymlinkOrJunction(activePath, afterCleanup.stat)) {
+      throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
+    }
+    try {
+      const stagingDir = join(dataDir, 'staging');
+      mkdirSync(stagingDir, { recursive: true });
+      const retiredDir = join(stagingDir, `remnant-${safeDir}-${nowMs}-${randomUUID()}`);
+      renameSync(activePath, retiredDir);
+      safeRemoveDirBestEffort(retiredDir);
+    } catch {
+      /* root dir itself is held or cross-device; fall through to lock-safe in-place copy */
+    }
+    const afterMove = tryLstatSync(activePath);
+    if (afterMove.error) {
+      if (LOCK_ERROR_CODES.has(afterMove.error.code)) {
+        throw createLockedPendingDeleteError(['.'], { cause: afterMove.error });
+      }
+      throw afterMove.error;
+    }
+    if (!afterMove.stat) return false;
+    if (!afterMove.stat.isDirectory() || isPathSymlinkOrJunction(activePath, afterMove.stat)) {
+      throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
+    }
+    if (!isOnlyPluginRemnantFiles(activePath, parkedPath) && !isRetiredPluginRemnant(activePath, dataDir)) {
       throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
     }
     return true;
   }
 
+  function isInsideUnreadableNonCriticalDir(rel) {
+    const parts = rel.split('/');
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+      if (!NON_CRITICAL_REMNANT_DIR_RE.test(prefix)) continue;
+      try {
+        readdirSync(join(activePath, prefix));
+      } catch (err) {
+        if (LOCK_ERROR_CODES.has(err?.code)) return true;
+      }
+    }
+    return false;
+  }
+
   function copyIntoRemnant() {
     const created = [];
+    const reusableLockedRemovals = new Map();
     try {
       const stats = syncDirectoryLockSafe({
         stagingBundleDir: parkedPath,
@@ -679,24 +1284,120 @@ function toggleUnderLock({
         dataDir,
         nowMs,
         skipUnreadableCacheDirs: true,
-        writeOverride(src, dst) {
-          copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
+        beforeWrite() {
+          const lockedRemovals = readLockedRemovalsForRoot(dataDir, activePath);
+          const incoming = listAllRelFiles(parkedPath, { tolerateLockErrors: false });
+          const blockingLockedPaths = [];
+          let firstBlockingErr = null;
+          for (const rel of incoming) {
+            if (isInsideUnreadableNonCriticalDir(rel)) continue;
+            const src = join(parkedPath, rel);
+            const dst = join(activePath, rel);
+            const normDst = normalizeLedgerPath(dst);
+            const { stat: dstSt, error: dstErr } = tryLstatSync(dst);
+            if (dstErr) {
+              if (LOCK_ERROR_CODES.has(dstErr.code)) {
+                blockingLockedPaths.push(rel);
+                if (!firstBlockingErr) firstBlockingErr = dstErr;
+                continue;
+              }
+              throw dstErr;
+            }
+            if (!dstSt) continue;
+            if (dstSt.isFile()) {
+              const lockedEntry = lockedRemovals.get(normDst);
+              if (lockedEntry) {
+                const liveStamp = tryRegularFileStamp(dst);
+                if (liveStamp && liveStamp === lockedEntry.stamp) {
+                  let same = false;
+                  let compareErr = null;
+                  try {
+                    same = filesHaveSameContent(dst, src);
+                  } catch (err) {
+                    compareErr = err;
+                    same = false;
+                  }
+                  if (same) {
+                    reusableLockedRemovals.set(normDst, { path: dst, rel, stamp: liveStamp });
+                    continue;
+                  }
+                  blockingLockedPaths.push(rel);
+                  if (!firstBlockingErr && compareErr) firstBlockingErr = compareErr;
+                  continue;
+                }
+              }
+            }
+            blockingLockedPaths.push(rel);
+          }
+          if (blockingLockedPaths.length > 0) {
+            throw createLockedPendingDeleteError(
+              blockingLockedPaths,
+              firstBlockingErr ? { cause: firstBlockingErr } : undefined,
+            );
+          }
+        },
+        writeOverride(src, dst, rel) {
+          const normDst = normalizeLedgerPath(dst);
+          const reusable = reusableLockedRemovals.get(normDst);
+          if (reusable) {
+            const liveStamp = tryRegularFileStamp(dst);
+            let same = false;
+            try {
+              same = Boolean(liveStamp && liveStamp === reusable.stamp && filesHaveSameContent(dst, src));
+            } catch {
+              same = false;
+            }
+            if (same) return;
+            throw createLockedPendingDeleteError([rel || relative(activePath, dst)]);
+          }
+          try {
+            copyFileSync(src, dst, fsConstants.COPYFILE_EXCL);
+          } catch (err) {
+            if (err?.code === 'EEXIST' || LOCK_ERROR_CODES.has(err?.code)) {
+              throw createLockedPendingDeleteError([rel || relative(activePath, dst)], { cause: err });
+            }
+            throw err;
+          }
           created.push(dst);
         },
       });
+      if (reusableLockedRemovals.size > 0) {
+        unrecordLockedRemovals(
+          dataDir,
+          [...reusableLockedRemovals.values()].map((item) => item.path),
+        );
+      }
       retiredBinaries = stats.retiredBinaries;
     } catch (err) {
-      for (const path of created.reverse()) rmSync(path, { force: true });
+      // Remove plugin.json first during rollback so a failed enable never leaves a half-active manifest.
+      const manifestDst = resolve(join(activePath, 'plugin.json'));
+      const rollbackOrder = [...created].reverse().sort((a, b) => {
+        const aIsManifest = resolve(a) === manifestDst ? 0 : 1;
+        const bIsManifest = resolve(b) === manifestDst ? 0 : 1;
+        return aIsManifest - bIsManifest;
+      });
+      for (const path of rollbackOrder) {
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          /* best-effort rollback */
+        }
+      }
       throw err;
     }
   }
 
-  function restoreCopy() {
-    if (checkRestoreTarget()) {
+  function restoreCopy(hasRemnant) {
+    if (hasRemnant) {
       copyIntoRemnant();
     } else if (statSync(parkedPath).dev !== statSync(pluginsDir).dev) {
       mkdirSync(activePath);
-      copyIntoRemnant();
+      try {
+        copyIntoRemnant();
+      } catch (err) {
+        safeRemoveDirBestEffort(activePath);
+        throw err;
+      }
     } else {
       // Prepare outside host discovery; publish in one rename on the same volume.
       const stagingDir = join(dataDir, 'staging');
@@ -710,24 +1411,52 @@ function toggleUnderLock({
         } catch (err) {
           if (err.code !== 'EXDEV') throw err;
           mkdirSync(activePath);
-          copyIntoRemnant();
+          try {
+            copyIntoRemnant();
+          } catch (copyErr) {
+            safeRemoveDirBestEffort(activePath);
+            throw copyErr;
+          }
         }
       } finally {
         safeRemoveDirBestEffort(stage);
       }
     }
-    if (parkedLinkInfo.isSymlink) removeSymlinkOrJunctionOnly(parkedPath);
-    else rmSync(parkedPath, { recursive: true, force: true });
+    if (parkedLinkInfo.isSymlink) {
+      withLockRetrySync(() => removeSymlinkOrJunctionOnly(parkedPath));
+    } else {
+      const moved = tryMoveDirToStagingTrash(parkedPath, {
+        dataDir,
+        nowMs,
+        renameFn: (src, dst) => withLockRetrySync(() => renameSync(src, dst)),
+        prefix: `unparked-${safeDir}`,
+      });
+      if (!moved.moved) {
+        try {
+          withLockRetrySync(() => rmSync(parkedPath, { recursive: true, force: true }));
+        } catch {
+          cleanupLockedPluginDir({
+            targetDir: parkedPath,
+            dataDir,
+            nowMs,
+            unlinkFn,
+            renameFn: renameSync,
+            hasCustomUnlinkOverride: typeof unlinkOverride === 'function',
+          });
+        }
+      }
+    }
   }
 
-  if (checkRestoreTarget() || parkedLinkInfo.isSymlink) {
-    restoreCopy();
+  const hasRemnantTarget = checkRestoreTarget();
+  if (hasRemnantTarget || parkedLinkInfo.isSymlink) {
+    restoreCopy(hasRemnantTarget);
   } else {
     try {
       renameFn(parkedPath, activePath);
     } catch (err) {
       if (!MOVE_FALLBACK_CODES.has(err?.code)) throw err;
-      restoreCopy();
+      restoreCopy(checkRestoreTarget());
     }
   }
 
@@ -1220,8 +1949,7 @@ export async function installOrUpdateCatalogPlugin({
     // Recheck after downloading, including directories without a readable manifest and parked copies.
     const candidateTargets = [targetPluginDir];
     if (inventory.disabledPluginsDir) candidateTargets.push(join(inventory.disabledPluginsDir, targetDir));
-    if (!existing && candidateTargets.some(path =>
-      lstatSync(path, { throwIfNoEntry: false }))) {
+    if (!existing && candidateTargets.some((path) => entryExistsOrLocked(path))) {
       if (preflight.action !== 'install-scoped') throw new Error(`ERR_TARGET_DIR_EXISTS: Directory "${targetDir}" is occupied.`);
       throw new Error(`ERR_SCOPED_TARGET_OCCUPIED: 隔离目录 "${targetDir}" 已存在，请核对已安装的副本。`);
     }
@@ -1504,8 +2232,9 @@ function removePluginUnderLock({
   const parkedManifest = hasParked && existsSync(join(parkedTarget, 'plugin.json'));
   const snapshotDir = activeManifest || (hasActive && !parkedManifest) ? activeTarget : parkedTarget;
   const removeParked = snapshotDir === parkedTarget;
+  const activeTargetCheck = tryLstatSync(activeTarget);
   const removeActive = snapshotDir === activeTarget ||
-    (removeParked && lstatSync(activeTarget, { throwIfNoEntry: false })?.isDirectory() && isRetiredPluginRemnant(activeTarget, dataDir));
+    (removeParked && Boolean(activeTargetCheck.stat?.isDirectory() && !isPathSymlinkOrJunction(activeTarget, activeTargetCheck.stat)) && isRetiredPluginRemnant(activeTarget, dataDir));
   const targets = [removeActive && activeTarget, removeParked && parkedTarget].filter(Boolean);
   const pending = readPendingPluginUpdate(dataDir, targets, resolvePluginsDir(configDir));
 
@@ -1596,6 +2325,10 @@ function removePluginUnderLock({
   const unlinkLinkFn =
     typeof unlinkLinkOverride === 'function' ? unlinkLinkOverride : removeSymlinkOrJunctionOnly;
 
+  const hasCustomRmOverride = typeof rmOverride === 'function';
+  const hasCustomRenameOverride = typeof renameOverride === 'function';
+  const hasCustomUnlinkOverride = typeof unlinkOverride === 'function';
+
   function removeOneTarget(targetPath, linkInfo) {
     if (linkInfo?.isSymlink) {
       try {
@@ -1610,27 +2343,53 @@ function removePluginUnderLock({
       }
     }
 
-    try {
-      rmFn(targetPath, { recursive: true, force: true });
-      return { removed: true, locked: false, retired: [], error: null };
-    } catch (err) {
-      if (!LOCK_ERROR_CODES.has(err?.code)) {
-        throw err;
-      }
+    const fallbackLockedCleanup = (lockErr) => {
       const retired = cleanupLockedPluginDir({
         targetDir: targetPath,
         dataDir,
         nowMs,
         unlinkFn,
         renameFn,
+        hasCustomUnlinkOverride,
       });
       const manifestGone = !existsSync(join(targetPath, 'plugin.json'));
       return {
         removed: manifestGone,
         locked: true,
         retired,
-        error: manifestGone ? null : err,
+        error: manifestGone ? null : lockErr,
       };
+    };
+
+    // Prefer same-volume NTFS rename-before-delete (move out to staging trash, then delete there)
+    // so an active Sidecar handle never causes in-place STATUS_DELETE_PENDING / ENOTEMPTY.
+    if (!hasCustomRmOverride || hasCustomRenameOverride) {
+      const movedOut = tryMoveDirToStagingTrash(targetPath, {
+        dataDir,
+        nowMs,
+        renameFn,
+        prefix: `uninstall-${safeDir}`,
+      });
+      if (movedOut.moved) {
+        return { removed: true, locked: false, retired: [], error: null };
+      }
+      const moveErr = movedOut.error;
+      if (DIR_REMOVE_LOCK_CODES.has(moveErr?.code)) {
+        return fallbackLockedCleanup(moveErr);
+      }
+      if (moveErr?.code !== 'EXDEV') {
+        throw moveErr;
+      }
+    }
+
+    try {
+      rmFn(targetPath, { recursive: true, force: true });
+      return { removed: true, locked: false, retired: [], error: null };
+    } catch (err) {
+      if (!DIR_REMOVE_LOCK_CODES.has(err?.code)) {
+        throw err;
+      }
+      return fallbackLockedCleanup(err);
     }
   }
 
