@@ -470,6 +470,82 @@ h1 {
   color: var(--text-2);
 }
 
+.badge.tone-pink {
+  background: rgba(236, 72, 153, 0.14);
+  border-color: rgba(244, 114, 182, 0.32);
+  color: #f472b6;
+}
+
+.badge.tone-indigo {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.34);
+  color: #a5b4fc;
+}
+
+.badge.tone-teal {
+  background: rgba(20, 184, 166, 0.15);
+  border-color: rgba(45, 212, 191, 0.32);
+  color: #2dd4bf;
+}
+
+.theme-swatch-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-swatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 5px;
+  border-radius: 8px;
+  background: var(--dock-bg);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.theme-swatch-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  padding: 2.5px 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+}
+
+.theme-swatch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.theme-swatch-label {
+  font-weight: 600;
+  color: var(--text);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-swatch-mode {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.theme-swatch-wp {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(236, 72, 153, 0.14);
+  border: 1px solid rgba(244, 114, 182, 0.32);
+  color: #f472b6;
+}
+
 .card-dock {
   margin-top: auto;
   padding: 8px 10px;

@@ -8,7 +8,8 @@
 //   5. `host-enhancement-overlap` (warning/info): >=2 active plugins simultaneously using app-asar or CDP enhancements
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { PLUGIN_ID, toScopedPluginName } from '../shared/constants.mjs';
 import { fileUriToLocalPath, resolveAntigravityConfigDir } from '../shared/paths.mjs';
 import {
@@ -21,21 +22,27 @@ import {
 const ASAR_LABEL = `${'app'}.${'asar'}`;
 
 export const BUILTIN_SKILL_NAMES = new Set([
-  'plugin',
   'agy-customizations',
   'antigravity-guide',
   'antigravity_guide',
   'automation',
+  'conversations',
+  'document_deliverables',
   'generative_ui',
   'mcp-app-development',
+  'memory',
   'migrate-agent-settings',
   'migrate-workflows',
   'native_swarm',
+  'native_swarm_coordination',
+  'native_swarm_sizing',
   'permissioned-github',
+  'plugin',
   'run-workflow',
   'swarm_monitor',
   'swarm_narrator',
   'swarm_pane',
+  'theme',
   'ui-plugin-navigation',
 ]);
 
@@ -146,20 +153,36 @@ function scanStandaloneAgentsDir(agentsRoot, scope) {
   const found = [];
   if (!agentsRoot || !existsSync(agentsRoot)) return found;
   try {
-    for (const file of readdirSync(agentsRoot).sort()) {
-      if (!/\.md$/i.test(file)) continue;
-      const full = join(agentsRoot, file);
+    for (const entry of readdirSync(agentsRoot).sort()) {
+      const full = join(agentsRoot, entry);
       let st;
       try {
         st = statSync(full);
       } catch {
         continue;
       }
-      if (!st.isFile()) continue;
-      const stem = file.replace(/\.md$/i, '');
+      let targetMd = '';
+      let stem = '';
+      if (st.isFile() && /\.md$/i.test(entry)) {
+        targetMd = full;
+        stem = entry.replace(/\.md$/i, '');
+      } else if (st.isDirectory()) {
+        const nestedMd = join(full, 'agent.md');
+        if (existsSync(nestedMd)) {
+          try {
+            if (statSync(nestedMd).isFile()) {
+              targetMd = nestedMd;
+              stem = entry;
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      if (!targetMd) continue;
       let fmName = null;
       try {
-        fmName = parseSkillFrontmatterName(readFileSync(full, 'utf8'));
+        fmName = parseSkillFrontmatterName(readFileSync(targetMd, 'utf8'));
       } catch {
         fmName = null;
       }
@@ -169,13 +192,35 @@ function scanStandaloneAgentsDir(agentsRoot, scope) {
         dir: stem,
         name: agentName,
         scope,
-        path: full,
+        path: targetMd,
       });
     }
   } catch {
     /* ignore */
   }
   return found;
+}
+
+function resolveUserAgentsSkillsDirs(resolvedConfigDir, explicitUserAgentsSkillsDir = '', explicitConfigDirPassed = false) {
+  if (explicitUserAgentsSkillsDir) {
+    return [resolve(explicitUserAgentsSkillsDir)];
+  }
+  const candidates = [];
+  const absConfig = resolve(resolvedConfigDir);
+  const parent = dirname(absConfig);
+  const grandParent = dirname(parent);
+  if (basename(absConfig).toLowerCase() === 'config' && basename(parent).toLowerCase() === '.gemini') {
+    candidates.push(join(grandParent, '.agents', 'skills'));
+  } else {
+    const siblingAgentsSkills = join(parent, '.agents', 'skills');
+    if (existsSync(siblingAgentsSkills)) {
+      candidates.push(siblingAgentsSkills);
+    }
+    if (!explicitConfigDirPassed) {
+      candidates.push(join(homedir(), '.agents', 'skills'));
+    }
+  }
+  return [...new Set(candidates)];
 }
 
 function resolveEffectiveHostEnhancementKinds(plugin, catalogByDir, catalogById) {
@@ -202,10 +247,12 @@ export function scanLocalConflicts({
   dataDir = '',
   workspaceUris = [],
   builtinPluginsDir = '',
+  userAgentsSkillsDir = '',
   catalogPlugins = [],
   builtinSkills = BUILTIN_SKILL_NAMES,
   builtinAgents = BUILTIN_AGENT_NAMES,
 } = {}) {
+  const explicitConfigDirPassed = Boolean(configDir || inventory?.configDir);
   const resolvedConfigDir = configDir || inventory?.configDir || resolveAntigravityConfigDir();
   const inv =
     inventory ||
@@ -333,7 +380,7 @@ export function scanLocalConflicts({
 
   for (const p of activePlugins) {
     const keys = Array.isArray(p.mcpServerKeys) ? p.mcpServerKeys : [];
-    const pluginMcpPath = join(p.path, 'mcp_config.json');
+    const pluginMcpPath = p.mcpConfigPath || join(p.path, 'mcp_config.json');
 
     for (const rawKey of keys) {
       const fullName = `${p.name}_${rawKey}`;
@@ -450,9 +497,19 @@ export function scanLocalConflicts({
     }
   }
 
-  // User global standalone skills (`~/.gemini/config/skills/*/SKILL.md`)
-  for (const sk of scanStandaloneSkillsDir(join(resolvedConfigDir, 'skills'), 'user-global')) {
-    addSkillClaim(sk.skillName, { dir: sk.dir, name: sk.name, scope: sk.scope, path: sk.path });
+  // User global standalone skills (`~/.gemini/config/skills/*/SKILL.md` AND `~/.agents/skills/*/SKILL.md`)
+  const seenStandaloneSkillPaths = new Set();
+  const userSkillDirs = [
+    join(resolvedConfigDir, 'skills'),
+    ...resolveUserAgentsSkillsDirs(resolvedConfigDir, userAgentsSkillsDir, explicitConfigDirPassed),
+  ];
+  for (const skillsRoot of userSkillDirs) {
+    for (const sk of scanStandaloneSkillsDir(skillsRoot, 'user-global')) {
+      const normPath = process.platform === 'win32' ? resolve(sk.path).toLowerCase() : resolve(sk.path);
+      if (seenStandaloneSkillPaths.has(normPath)) continue;
+      seenStandaloneSkillPaths.add(normPath);
+      addSkillClaim(sk.skillName, { dir: sk.dir, name: sk.name, scope: sk.scope, path: sk.path });
+    }
   }
 
   // Workspace standalone skills (`.agents/skills/*/SKILL.md` & `.agent/skills/*/SKILL.md`)

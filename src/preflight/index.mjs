@@ -7,7 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, extname, join, posix, resolve } from 'node:path';
 import { classifyActivationRequirement } from '../shared/activation.mjs';
 import { LOCAL_INVENTORY_CACHE_TTL_MS, PLUGIN_ID, SELF_CATALOG_ID, toScopedPluginName } from '../shared/constants.mjs';
 import {
@@ -24,8 +24,342 @@ const HOOK_META_KEYS = new Set(['$schema', 'version', 'description', 'enabled'])
 const IGNORED_SCAN_DIRS = new Set(['node_modules', '.git', 'test', 'tests', '__tests__', 'docs', 'site', 'dist']);
 const NON_RUNTIME_TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$/i;
 const SCRIPT_EXT_RE = /\.(?:mjs|cjs|js|ts|py|ps1|sh|cmd|bat)$/i;
+const MCP_APP_SCAN_EXT_RE = /\.(?:mjs|cjs|js|ts|py|go|rs|json)$/i;
 const MAX_SCRIPT_SCAN_BYTES = 512 * 1024;
 const MAX_SCRIPT_SCAN_DEPTH = 4;
+
+export const MAX_THEME_JSON_BYTES = 64 * 1024;
+export const MAX_THEME_SVG_BYTES = 512 * 1024;
+export const MAX_THEME_RASTER_BYTES = 4 * 1024 * 1024;
+export const MAX_THEME_FILES = 32;
+export const MAX_THEMES_PREVIEW = 4;
+
+const AGENT_PLUGINS_SCHEMA_RE = /^https?:\/\/agent-plugins\.org\/schemas\/1\.[01]\.0\//i;
+const OPAQUE_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const ALPHA_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const ALLOWED_THEME_RASTER_EXTS = new Set(['.webp', '.png', '.jpg', '.jpeg']);
+const THEME_WALLPAPER_SURFACES = ['home', 'chat', 'chatColumn'];
+
+const MCP_APP_MARKER_RE = new RegExp(
+  [
+    'text\\/html\\s*;\\s*profile\\s*=\\s*mcp-app',
+    'com\\.google\\.antigravity\\/ui',
+    'io\\.modelcontextprotocol\\/ui',
+    '@modelcontextprotocol\\/ext-apps',
+    '(?:["\'`]|resourceUri["\'\\s:=]+)ui:\\/\\/[a-z0-9._-]+',
+  ].join('|'),
+  'i',
+);
+
+export function isAgentPluginsSchema(rawSchema) {
+  return typeof rawSchema === 'string' && AGENT_PLUGINS_SCHEMA_RE.test(rawSchema.trim());
+}
+
+/**
+ * Resolves the authoritative Antigravity plugin manifest inside `pluginDir`.
+ * Per official build-plugins.md, `.antigravity-plugin/plugin.json` takes precedence over root `plugin.json`.
+ */
+export function resolvePluginManifestPath(pluginDir) {
+  const dotPath = join(pluginDir, '.antigravity-plugin', 'plugin.json');
+  if (existsSync(dotPath)) {
+    return { manifestPath: dotPath, isDotManifest: true };
+  }
+  const rootPath = join(pluginDir, 'plugin.json');
+  if (existsSync(rootPath)) {
+    return { manifestPath: rootPath, isDotManifest: false };
+  }
+  return null;
+}
+
+function isPathInsideDir(parentDir, targetPath) {
+  const absParent = resolve(parentDir);
+  const absTarget = resolve(targetPath);
+  if (process.platform === 'win32') {
+    const pLow = absParent.toLowerCase();
+    const tLow = absTarget.toLowerCase();
+    return tLow === pLow || tLow.startsWith(`${pLow}\\`) || tLow.startsWith(`${pLow}/`);
+  }
+  return absTarget === absParent || absTarget.startsWith(`${absParent}/`);
+}
+
+function normalizeSafeThemeRelPath(rawSrc) {
+  if (typeof rawSrc !== 'string') return null;
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed)) return null;
+  const norm = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!norm || norm.startsWith('/')) return null;
+  const segs = norm.split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..' || /[\x00-\x1f]/.test(s))) return null;
+  return segs.join('/');
+}
+
+/**
+ * Validates SVG content for theme wallpapers against XSS and XXE vectors.
+ * Per official theme/SKILL.md: well-formed UTF-8 XML with root `<svg>` and no DTD internal subset,
+ * no `<script>`, no `<foreignObject>`, no inline event handlers, and no external/script URIs.
+ */
+export function validateThemeSvgSafety(svgText) {
+  const src = String(svgText || '').replace(/^\uFEFF/, '');
+  if (!/<svg\b/i.test(src)) {
+    return { ok: false, reason: 'SVG missing root <svg> element' };
+  }
+  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(src)) {
+    return { ok: false, reason: 'SVG contains forbidden DTD/ENTITY declaration (XXE risk)' };
+  }
+  if (/<script\b|<foreignObject\b/i.test(src)) {
+    return { ok: false, reason: 'SVG contains forbidden <script> or <foreignObject> tag' };
+  }
+  if (/\son[a-z]+\s*=/i.test(src)) {
+    return { ok: false, reason: 'SVG contains forbidden inline event handler attribute' };
+  }
+  if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i.test(src)) {
+    return { ok: false, reason: 'SVG contains forbidden scriptable URI' };
+  }
+  if (/(?:xlink:)?href\s*=\s*['"]\s*https?:/i.test(src) || /@import\b|url\(\s*['"]?\s*https?:/i.test(src)) {
+    return { ok: false, reason: 'SVG contains forbidden external HTTP/HTTPS subresource reference' };
+  }
+  return { ok: true, reason: '' };
+}
+
+/**
+ * Scans `<pluginRoot>/themes/*.json` (JSONC, <= 64 KiB each, up to 32 themes sorted by id).
+ * Enforces wallpaper safety: relative paths inside plugin root only, no `.gif`, `.svg` <= 512 KiB
+ * with XXE/XSS validation, raster (`.webp/.png/.jpg/.jpeg`) <= 4 MiB.
+ */
+export function scanLocalThemes(fullDir, { fileSizes = null } = {}) {
+  const themesDir = join(fullDir, 'themes');
+  const absRoot = resolve(fullDir);
+  let realRoot = absRoot;
+  try {
+    realRoot = typeof realpathSync.native === 'function' ? realpathSync.native(absRoot) : realpathSync(absRoot);
+  } catch {
+    realRoot = absRoot;
+  }
+
+  const themes = [];
+  const themeErrors = [];
+  const seenIds = new Set();
+
+  if (!existsSync(themesDir)) {
+    return { themes: [], themesPreview: [], themeErrors: [] };
+  }
+
+  let files;
+  try {
+    files = readdirSync(themesDir)
+      .filter((f) => /\.json$/i.test(f))
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return { themes: [], themesPreview: [], themeErrors: [] };
+  }
+
+  for (const file of files) {
+    if (themes.length >= MAX_THEME_FILES) break;
+    const relThemePath = `themes/${file}`;
+    const fullThemePath = join(themesDir, file);
+    let st;
+    try {
+      st = lstatSync(fullThemePath);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+
+    const declaredSize = fileSizes instanceof Map && fileSizes.has(relThemePath) ? fileSizes.get(relThemePath) : st.size;
+    if (declaredSize > MAX_THEME_JSON_BYTES) {
+      themeErrors.push({
+        code: 'ERR_THEME_SIZE_EXCEEDED',
+        file: relThemePath,
+        message: `ERR_THEME_SIZE_EXCEEDED: "${relThemePath}" is ${declaredSize} bytes (limit is ${MAX_THEME_JSON_BYTES} bytes)`,
+      });
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = parseJsonc(readFileSync(fullThemePath, 'utf8'));
+    } catch (err) {
+      themeErrors.push({
+        code: 'ERR_THEME_JSON_INVALID',
+        file: relThemePath,
+        message: `ERR_THEME_JSON_INVALID: "${relThemePath}" failed JSONC parse (${err?.message || String(err)})`,
+      });
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+
+    const fileStem = file.replace(/\.json$/i, '');
+    const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : fileStem;
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const label = typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim() : id;
+    const mode = typeof parsed.mode === 'string' && parsed.mode.trim().toLowerCase() === 'light' ? 'light' : 'dark';
+
+    const rawSeeds = parsed.seeds && typeof parsed.seeds === 'object' && !Array.isArray(parsed.seeds) ? parsed.seeds : {};
+    const seeds = {};
+    for (const k of ['background', 'foreground', 'primary']) {
+      if (typeof rawSeeds[k] === 'string' && OPAQUE_HEX_RE.test(rawSeeds[k].trim())) {
+        seeds[k] = rawSeeds[k].trim();
+      }
+    }
+    if (typeof rawSeeds.card === 'string' && ALPHA_HEX_RE.test(rawSeeds.card.trim())) {
+      seeds.card = rawSeeds.card.trim();
+    }
+    const hasValidSeeds = Object.keys(rawSeeds).some(
+      (k) => typeof rawSeeds[k] === 'string' && ALPHA_HEX_RE.test(rawSeeds[k].trim()),
+    );
+    const hasValidSyntax =
+      Boolean(parsed.syntax && typeof parsed.syntax === 'object' && !Array.isArray(parsed.syntax) && Object.keys(parsed.syntax).length > 0);
+
+    let hasValidWallpaper = false;
+    const rawWallpapers =
+      parsed.wallpapers && typeof parsed.wallpapers === 'object' && !Array.isArray(parsed.wallpapers)
+        ? parsed.wallpapers
+        : {};
+    const validSurfaceSet = new Set(THEME_WALLPAPER_SURFACES);
+
+    for (const [surface, entry] of Object.entries(rawWallpapers)) {
+      if (entry === undefined || entry === null || entry === '') continue;
+      const rawSrc =
+        typeof entry === 'string'
+          ? entry
+          : typeof entry === 'object' && !Array.isArray(entry)
+            ? entry.src
+            : undefined;
+      if (rawSrc === undefined || rawSrc === null || rawSrc === '') continue;
+
+      const normRel = normalizeSafeThemeRelPath(rawSrc);
+      if (!normRel) {
+        themeErrors.push({
+          code: 'ERR_THEME_WALLPAPER_UNSAFE',
+          file: relThemePath,
+          message: `ERR_THEME_WALLPAPER_UNSAFE: "${relThemePath}" wallpapers.${surface} "${rawSrc}" must be a relative path inside the plugin directory`,
+        });
+        continue;
+      }
+
+      const ext = extname(normRel).toLowerCase();
+      if (ext !== '.svg' && !ALLOWED_THEME_RASTER_EXTS.has(ext)) {
+        themeErrors.push({
+          code: 'ERR_THEME_WALLPAPER_UNSAFE',
+          file: relThemePath,
+          message: `ERR_THEME_WALLPAPER_UNSAFE: "${relThemePath}" wallpapers.${surface} "${normRel}" uses unsupported format "${ext || '(none)'}" (allowed: .svg, .webp, .png, .jpg, .jpeg)`,
+        });
+        continue;
+      }
+
+      const absAsset = resolve(absRoot, normRel);
+      if (!isPathInsideDir(absRoot, absAsset)) {
+        themeErrors.push({
+          code: 'ERR_THEME_WALLPAPER_UNSAFE',
+          file: relThemePath,
+          message: `ERR_THEME_WALLPAPER_UNSAFE: "${relThemePath}" wallpapers.${surface} escapes plugin root`,
+        });
+        continue;
+      }
+
+      const hasInSizes = fileSizes instanceof Map && fileSizes.has(normRel);
+      let assetStat = null;
+      try {
+        assetStat = lstatSync(absAsset);
+      } catch {
+        assetStat = null;
+      }
+
+      if (assetStat) {
+        if (assetStat.isSymbolicLink()) {
+          let realAsset = '';
+          try {
+            realAsset = typeof realpathSync.native === 'function' ? realpathSync.native(absAsset) : realpathSync(absAsset);
+          } catch {
+            realAsset = '';
+          }
+          if (!realAsset || !isPathInsideDir(realRoot, realAsset)) {
+            themeErrors.push({
+              code: 'ERR_THEME_WALLPAPER_UNSAFE',
+              file: relThemePath,
+              message: `ERR_THEME_WALLPAPER_UNSAFE: "${relThemePath}" wallpapers.${surface} symlink resolves outside plugin root`,
+            });
+            continue;
+          }
+          try {
+            assetStat = statSync(realAsset);
+          } catch {
+            continue;
+          }
+        }
+        if (!assetStat.isFile()) continue;
+      } else if (!hasInSizes) {
+        continue;
+      }
+
+      const assetSize = hasInSizes ? fileSizes.get(normRel) : assetStat.size;
+      if (ext === '.svg') {
+        if (assetSize > MAX_THEME_SVG_BYTES) {
+          themeErrors.push({
+            code: 'ERR_THEME_WALLPAPER_SIZE',
+            file: normRel,
+            message: `ERR_THEME_WALLPAPER_SIZE: SVG wallpaper "${normRel}" is ${assetSize} bytes (limit is ${MAX_THEME_SVG_BYTES} bytes)`,
+          });
+          continue;
+        }
+        if (assetStat) {
+          let svgText = '';
+          try {
+            svgText = readFileSync(absAsset, 'utf8');
+          } catch {
+            continue;
+          }
+          const check = validateThemeSvgSafety(svgText);
+          if (!check.ok) {
+            themeErrors.push({
+              code: 'ERR_THEME_WALLPAPER_UNSAFE_SVG',
+              file: normRel,
+              message: `ERR_THEME_WALLPAPER_UNSAFE_SVG: "${normRel}" failed SVG safety check (${check.reason})`,
+            });
+            continue;
+          }
+        }
+        if (validSurfaceSet.has(surface)) hasValidWallpaper = true;
+      } else {
+        if (assetSize > MAX_THEME_RASTER_BYTES) {
+          themeErrors.push({
+            code: 'ERR_THEME_WALLPAPER_SIZE',
+            file: normRel,
+            message: `ERR_THEME_WALLPAPER_SIZE: Raster wallpaper "${normRel}" is ${assetSize} bytes (limit is ${MAX_THEME_RASTER_BYTES} bytes)`,
+          });
+          continue;
+        }
+        if (validSurfaceSet.has(surface)) hasValidWallpaper = true;
+      }
+    }
+
+    if (!hasValidSeeds && !hasValidSyntax && !hasValidWallpaper) continue;
+
+    themes.push({
+      id,
+      label,
+      mode,
+      seeds,
+      hasWallpapers: hasValidWallpaper,
+      file: relThemePath,
+    });
+  }
+
+  themes.sort((a, b) => a.id.localeCompare(b.id));
+  const themesPreview = themes.slice(0, MAX_THEMES_PREVIEW).map(({ id, label, mode, seeds, hasWallpapers }) => ({
+    id,
+    label,
+    mode,
+    seeds,
+    hasWallpapers,
+  }));
+
+  return { themes, themesPreview, themeErrors };
+}
 
 // Split regex patterns so static scanners inspecting agy-market's own source never self-trigger host-enhancement.
 const LOCAL_CDP_RE = new RegExp(
@@ -373,58 +707,179 @@ function detectLocalHostEnhancementKinds(fullDir, dirName, manifestName, receipt
   return [...kinds].sort();
 }
 
-export function scanLocalPluginComponents(fullDir, dirName, manifestName, receipt) {
-  // 1. Skills (`skills/*/SKILL.md`)
-  const skills = [];
-  const skillsDir = join(fullDir, 'skills');
-  if (existsSync(skillsDir)) {
+function detectLocalMcpAppMarkers(fullDir, dirName, manifestName) {
+  if (samePluginName(dirName, PLUGIN_ID) || samePluginName(manifestName, PLUGIN_ID)) {
+    return false;
+  }
+  let found = false;
+  function walk(curDir, depth) {
+    if (found || depth > MAX_SCRIPT_SCAN_DEPTH) return;
+    let entries;
     try {
-      for (const skillDir of readdirSync(skillsDir).sort()) {
-        const skillMdPath = join(skillsDir, skillDir, 'SKILL.md');
-        if (!existsSync(skillMdPath)) continue;
-        let fmName = null;
+      entries = readdirSync(curDir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (found) return;
+      const full = join(curDir, entry);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (IGNORED_SCAN_DIRS.has(entry.toLowerCase())) continue;
+        walk(full, depth + 1);
+      } else if (st.isFile() && MCP_APP_SCAN_EXT_RE.test(entry) && !NON_RUNTIME_TEST_FILE_RE.test(entry)) {
+        if (st.size > MAX_SCRIPT_SCAN_BYTES) continue;
         try {
-          fmName = parseSkillFrontmatterName(readFileSync(skillMdPath, 'utf8'));
+          const raw = readFileSync(full, 'utf8');
+          const code = /\.json$/i.test(entry) ? raw : stripSourceComments(raw, entry);
+          if (MCP_APP_MARKER_RE.test(code)) {
+            found = true;
+            return;
+          }
         } catch {
-          fmName = null;
+          /* ignore unreadable file */
         }
-        skills.push({
-          dir: skillDir,
-          name: fmName || skillDir,
-          path: skillMdPath,
-        });
+      }
+    }
+  }
+  walk(fullDir, 0);
+  return found;
+}
+
+export function scanLocalPluginComponents(fullDir, dirName, manifestName, receipt, manifest = null, { fileSizes = null } = {}) {
+  let effectiveManifest = manifest;
+  if (!effectiveManifest) {
+    const resolvedMf = resolvePluginManifestPath(fullDir);
+    if (resolvedMf) {
+      try {
+        const parsed = parseJsonc(readFileSync(resolvedMf.manifestPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          effectiveManifest = parsed;
+        }
+      } catch {
+        effectiveManifest = null;
+      }
+    }
+  }
+  const isPortableSpec = isAgentPluginsSchema(effectiveManifest?.$schema);
+  const absPluginRoot = resolve(fullDir);
+  const reviewReasons = new Set();
+
+  // 1. Skills (`skills/*/SKILL.md` + optional native `plugin.json.skills` custom relative dirs)
+  const skills = [];
+  const seenSkillPaths = new Set();
+  const addSkillFromMd = (skillMdPath, fallbackDirName) => {
+    const normPath = process.platform === 'win32' ? resolve(skillMdPath).toLowerCase() : resolve(skillMdPath);
+    if (seenSkillPaths.has(normPath) || !existsSync(skillMdPath)) return;
+    seenSkillPaths.add(normPath);
+    let fmName = null;
+    try {
+      fmName = parseSkillFrontmatterName(readFileSync(skillMdPath, 'utf8'));
+    } catch {
+      fmName = null;
+    }
+    skills.push({
+      dir: fallbackDirName,
+      name: fmName || fallbackDirName,
+      path: skillMdPath,
+    });
+  };
+
+  const scanSkillsContainer = (containerDir) => {
+    if (!containerDir || !existsSync(containerDir) || !isPathInsideDir(absPluginRoot, containerDir)) return;
+    try {
+      const directSkillMd = join(containerDir, 'SKILL.md');
+      if (existsSync(directSkillMd)) {
+        addSkillFromMd(directSkillMd, basename(containerDir));
+      }
+      for (const skillDir of readdirSync(containerDir).sort()) {
+        const skillMdPath = join(containerDir, skillDir, 'SKILL.md');
+        if (!existsSync(skillMdPath)) continue;
+        addSkillFromMd(skillMdPath, skillDir);
       }
     } catch {
       /* ignore */
     }
+  };
+
+  scanSkillsContainer(join(fullDir, 'skills'));
+
+  // Native `plugin.json.skills` custom dirs (ignored when Agent Plugins `$schema` is declared)
+  if (!isPortableSpec && effectiveManifest?.skills) {
+    const rawSkillDirs = typeof effectiveManifest.skills === 'string'
+      ? [effectiveManifest.skills]
+      : Array.isArray(effectiveManifest.skills)
+        ? effectiveManifest.skills
+        : [];
+    for (const rawRel of rawSkillDirs) {
+      const safeRel = normalizeSafeThemeRelPath(rawRel);
+      if (!safeRel) continue;
+      const customSkillsDir = resolve(absPluginRoot, safeRel);
+      if (!isPathInsideDir(absPluginRoot, customSkillsDir)) continue;
+      try {
+        const realCustom =
+          typeof realpathSync.native === 'function' ? realpathSync.native(customSkillsDir) : realpathSync(customSkillsDir);
+        const realRoot =
+          typeof realpathSync.native === 'function' ? realpathSync.native(absPluginRoot) : realpathSync(absPluginRoot);
+        if (!isPathInsideDir(realRoot, realCustom)) continue;
+      } catch {
+        continue;
+      }
+      scanSkillsContainer(customSkillsDir);
+    }
   }
 
-  // 2. Agents (`agents/*.md`)
+  // 2. Agents (`agents/*.md` AND `agents/<name>/agent.md`)
   const agents = [];
   const agentEntries = [];
+  const seenAgentPaths = new Set();
   const agentsDir = join(fullDir, 'agents');
   if (existsSync(agentsDir)) {
     try {
-      for (const file of readdirSync(agentsDir).sort()) {
-        if (!/\.md$/i.test(file)) continue;
-        const full = join(agentsDir, file);
+      for (const entry of readdirSync(agentsDir).sort()) {
+        const full = join(agentsDir, entry);
         let st;
         try {
           st = statSync(full);
         } catch {
           continue;
         }
-        if (!st.isFile()) continue;
-        const stem = file.replace(/\.md$/i, '');
+        let targetMd = '';
+        let stem = '';
+        if (st.isFile() && /\.md$/i.test(entry)) {
+          targetMd = full;
+          stem = entry.replace(/\.md$/i, '');
+        } else if (st.isDirectory()) {
+          const nestedMd = join(full, 'agent.md');
+          if (existsSync(nestedMd)) {
+            try {
+              if (statSync(nestedMd).isFile()) {
+                targetMd = nestedMd;
+                stem = entry;
+              }
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        if (!targetMd) continue;
+        const normTarget = process.platform === 'win32' ? resolve(targetMd).toLowerCase() : resolve(targetMd);
+        if (seenAgentPaths.has(normTarget)) continue;
+        seenAgentPaths.add(normTarget);
         let fmName = null;
         try {
-          fmName = parseSkillFrontmatterName(readFileSync(full, 'utf8'));
+          fmName = parseSkillFrontmatterName(readFileSync(targetMd, 'utf8'));
         } catch {
           fmName = null;
         }
         const resolvedName = fmName || stem;
         agents.push(resolvedName);
-        agentEntries.push({ name: resolvedName, file: stem, path: full });
+        agentEntries.push({ name: resolvedName, file: stem, path: targetMd });
       }
     } catch {
       /* ignore */
@@ -457,11 +912,38 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
 
   // 4. Sidecars (`sidecars/*/sidecar.json` or optional root `sidecars.json`)
   let hasSidecarUi = false;
+  let hasScheduledAutomation = false;
   let hasSidecarPane = null;
 
   const inspectSidecarManifest = (sc, scFolder) => {
     if (!sc || typeof sc !== 'object') return;
-    hasSidecarUi = true;
+    const isScheduled = typeof sc.builtin === 'string' && sc.builtin.trim().toLowerCase() === 'schedule';
+    const hasViews = Array.isArray(sc?.ui_config?.views) && sc.ui_config.views.length > 0;
+    const hasWebUi = Boolean(sc?.has_web_ui || hasViews);
+
+    if (isScheduled) {
+      hasScheduledAutomation = true;
+      if (hasWebUi) hasSidecarUi = true;
+    } else {
+      hasSidecarUi = true;
+    }
+
+    // Host review triggers on sidecar.json (`agent_permissions` and `arguments`)
+    if (sc.agent_permissions && typeof sc.agent_permissions === 'object' && !Array.isArray(sc.agent_permissions)) {
+      const wsUris = Array.isArray(sc.agent_permissions.workspace_uris)
+        ? sc.agent_permissions.workspace_uris.filter((v) => typeof v === 'string' && v.trim())
+        : [];
+      const grants = Array.isArray(sc.agent_permissions.access_grants)
+        ? sc.agent_permissions.access_grants.filter((v) => typeof v === 'string' && v.trim())
+        : [];
+      if (wsUris.length > 0 || grants.length > 0) {
+        reviewReasons.add('sidecar-permissions');
+      }
+    }
+    if (Array.isArray(sc.arguments) && sc.arguments.length > 0) {
+      reviewReasons.add('sidecar-arguments');
+    }
+
     const auxView = (sc?.ui_config?.views || []).find(
       (v) => v && v.entrypoint === 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
     );
@@ -502,11 +984,7 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
         : Array.isArray(parsed?.sidecars)
           ? parsed.sidecars
           : [];
-      const absPluginRoot = resolve(fullDir);
-      const isWithinPluginRoot = (target) =>
-        target === absPluginRoot ||
-        target.startsWith(`${absPluginRoot}\\`) ||
-        target.startsWith(`${absPluginRoot}/`);
+      const isWithinPluginRoot = (target) => isPathInsideDir(absPluginRoot, target);
 
       for (const item of entries) {
         if (hasSidecarPane) break;
@@ -553,9 +1031,36 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     }
   }
 
-  // 5. MCP Config (`mcp_config.json`)
-  const mcpPath = join(fullDir, 'mcp_config.json');
-  const hasMcp = existsSync(mcpPath);
+  // 5. MCP Config: Native (`mcp_config.json`) OR Agent Plugins 1.0.0/1.1.0 (`mcp.json` + `com.google.antigravity/mcp_config.json` overlay)
+  const nativeMcpPath = join(fullDir, 'mcp_config.json');
+  const portableMcpPath = join(fullDir, 'mcp.json');
+  const overlayMcpPath = join(fullDir, 'com.google.antigravity', 'mcp_config.json');
+  const PORTABLE_MCP_TYPES = new Set(['stdio', 'streamable-http', 'http', 'sse']);
+
+  let usePortableMcp = false;
+  let preParsedPortableMcp = null;
+  if (isPortableSpec && existsSync(portableMcpPath)) {
+    usePortableMcp = true;
+  } else if (!existsSync(nativeMcpPath) && existsSync(portableMcpPath)) {
+    try {
+      const parsedCand = parseJsonc(readFileSync(portableMcpPath, 'utf8'));
+      const candServers =
+        parsedCand?.mcpServers && typeof parsedCand.mcpServers === 'object' ? parsedCand.mcpServers : {};
+      const hasPortableSchema = isAgentPluginsSchema(parsedCand?.$schema);
+      const hasPortableTransportType = Object.values(candServers).some(
+        (srv) => srv && typeof srv.type === 'string' && PORTABLE_MCP_TYPES.has(srv.type.trim().toLowerCase()),
+      );
+      if (hasPortableSchema || hasPortableTransportType) {
+        usePortableMcp = true;
+        preParsedPortableMcp = parsedCand;
+      }
+    } catch {
+      /* ignore non-portable/malformed mcp.json */
+    }
+  }
+
+  const mcpConfigPath = usePortableMcp ? portableMcpPath : nativeMcpPath;
+  const hasMcp = usePortableMcp ? existsSync(portableMcpPath) : existsSync(nativeMcpPath);
   const mcpServerKeys = [];
   const mcpServers = [];
   const mcpRemoteDomains = new Set();
@@ -564,23 +1069,56 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
 
   if (hasMcp) {
     try {
-      const parsed = parseJsonc(readFileSync(mcpPath, 'utf8'));
-      const serversObj = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {};
-      for (const [serverKey, cfg] of Object.entries(serversObj)) {
+      const parsed = preParsedPortableMcp || parseJsonc(readFileSync(mcpConfigPath, 'utf8'));
+      const baseServers = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {};
+      let overlayServers = {};
+      if (usePortableMcp && existsSync(overlayMcpPath)) {
+        try {
+          const overlayParsed = parseJsonc(readFileSync(overlayMcpPath, 'utf8'));
+          if (overlayParsed?.mcpServers && typeof overlayParsed.mcpServers === 'object') {
+            overlayServers = overlayParsed.mcpServers;
+          }
+        } catch {
+          /* ignore malformed overlay */
+        }
+      }
+      for (const [serverKey, rawCfg] of Object.entries(baseServers)) {
+        if (!rawCfg || typeof rawCfg !== 'object') continue;
+        // Overlay merges Antigravity-specific fields onto servers declared in mcp.json (transport stays authoritative in mcp.json)
+        const overlayCfg =
+          usePortableMcp && overlayServers[serverKey] && typeof overlayServers[serverKey] === 'object'
+            ? overlayServers[serverKey]
+            : null;
+        const cfg = overlayCfg ? { ...overlayCfg, ...rawCfg } : rawCfg;
         mcpServerKeys.push(serverKey);
         const namespaced = manifestName ? `${manifestName}_${serverKey}` : serverKey;
         mcpServers.push(namespaced);
+
+        const transportType = typeof cfg?.type === 'string' ? cfg.type.trim().toLowerCase() : '';
         const remoteUrl = cfg?.serverUrl || cfg?.url || cfg?.httpUrl || '';
-        if (typeof remoteUrl === 'string' && /^https?:\/\//i.test(remoteUrl)) {
+        if (
+          transportType === 'streamable-http' ||
+          (typeof remoteUrl === 'string' && /^https?:\/\//i.test(remoteUrl))
+        ) {
           hasMcpRemote = true;
-          try {
-            mcpRemoteDomains.add(new URL(remoteUrl).hostname.toLowerCase());
-          } catch {
-            /* ignore invalid url */
+          if (typeof remoteUrl === 'string' && /^https?:\/\//i.test(remoteUrl)) {
+            try {
+              mcpRemoteDomains.add(new URL(remoteUrl).hostname.toLowerCase());
+            } catch {
+              /* ignore invalid url */
+            }
           }
         }
-        if (typeof cfg?.command === 'string' && cfg.command.trim()) {
+        if (transportType === 'stdio' || (typeof cfg?.command === 'string' && cfg.command.trim())) {
           hasMcpStdio = true;
+        }
+        const vars = Array.isArray(rawCfg?.variables)
+          ? rawCfg.variables
+          : Array.isArray(overlayCfg?.variables)
+            ? overlayCfg.variables
+            : [];
+        if (vars.length > 0) {
+          reviewReasons.add('mcp-variables');
         }
       }
     } catch {
@@ -588,7 +1126,10 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     }
   }
 
-  // 6. Lifecycle Hooks (`hooks.json`)
+  // 5b. Static MCP Apps detection (`text/html;profile=mcp-app`, `ui://`, `com.google.antigravity/ui`)
+  const hasMcpApp = hasMcp && detectLocalMcpAppMarkers(fullDir, dirName, manifestName);
+
+  // 6. Lifecycle Hooks (`hooks.json`: native named hook groups AND Agent Plugins 1.1.0 portable `hooks: { UserPromptSubmit, ... }`)
   const hooksPath = join(fullDir, 'hooks.json');
   const hasHooks = existsSync(hooksPath);
   const hookEvents = new Set();
@@ -614,10 +1155,14 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     }
   }
 
-  // 7. Host enhancement hints (CDP / app-asar)
+  // 7. Native Themes (`themes/*.json`)
+  const { themes, themesPreview, themeErrors } = scanLocalThemes(fullDir, { fileSizes });
+  const hasNativeTheme = themes.length > 0;
+
+  // 8. Host enhancement hints (CDP / app-asar)
   const hostEnhancementKind = detectLocalHostEnhancementKinds(fullDir, dirName, manifestName, receipt);
 
-  // 8. Local Chinese README presence
+  // 9. Local Chinese README presence
   const hasLocalReadmeZh = LOCAL_ZH_README_CANDIDATES.some((rel) => existsSync(join(fullDir, rel)));
 
   // Assemble local capability profile
@@ -625,18 +1170,24 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
   const hasSkillsOrAgents = skills.length > 0 || agents.length > 0;
   const isPureDeclarative =
     hasSkillsOrAgents &&
+    !hasNativeTheme &&
     !hasRules &&
     !hasSidecarUi &&
+    !hasScheduledAutomation &&
     !hasMcpStdio &&
     !hasMcpRemote &&
+    !hasMcpApp &&
     !hasHooks &&
     hostEnhancementKind.length === 0;
 
   if (isPureDeclarative) badges.push('declarative-only');
+  if (hasNativeTheme) badges.push('native-theme');
   if (hasRules) badges.push('global-rules');
   if (hasSidecarUi) badges.push('sidecar-ui');
+  if (hasScheduledAutomation) badges.push('scheduled-automation');
   if (hasMcpStdio) badges.push('mcp-stdio');
   if (hasMcpRemote) badges.push('mcp-remote');
+  if (hasMcpApp) badges.push('mcp-app');
   if (hasHooks) badges.push('lifecycle-hooks');
   if (hostEnhancementKind.length > 0 || (receipt?.grantedCapabilities?.badges || []).includes('host-enhancement')) {
     badges.push('host-enhancement');
@@ -649,6 +1200,8 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     mcpRemoteDomains: [...mcpRemoteDomains].sort(),
     hookEvents: [...hookEvents].sort(),
     hostEnhancementKind,
+    themesPreview,
+    reviewReasons: [...reviewReasons].sort(),
   };
 
   return {
@@ -657,10 +1210,18 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     agentEntries,
     hasRules,
     hasSidecarUi,
+    hasScheduledAutomation,
     hasSidecarPane,
     hasMcp,
+    hasMcpApp,
+    mcpConfigPath,
     mcpServerKeys,
     hasHooks,
+    hasNativeTheme,
+    themes,
+    themesPreview,
+    themeErrors,
+    reviewReasons: capabilities.reviewReasons,
     hostEnhancementKind,
     hasLocalReadmeZh,
     capabilities,
@@ -690,8 +1251,9 @@ function scanSinglePluginFolder(
   if (!lst) return null;
   if (!lst.isDirectory() && !isSymlink) return null;
 
-  const manifestPath = join(fullDir, 'plugin.json');
-  if (!existsSync(manifestPath)) return null;
+  const resolvedManifest = resolvePluginManifestPath(fullDir);
+  if (!resolvedManifest) return null;
+  const { manifestPath } = resolvedManifest;
 
   let manifest = { name: dirName };
   try {
@@ -713,8 +1275,8 @@ function scanSinglePluginFolder(
   }
 
   const manifestName = String(manifest.name || dirName);
-  const displayName = String(manifest.displayName || manifest.name || dirName);
-  const components = scanLocalPluginComponents(fullDir, dirName, manifestName, receipt);
+  const displayName = String(manifest.displayName || manifest.display_name || manifest.name || dirName);
+  const components = scanLocalPluginComponents(fullDir, dirName, manifestName, receipt, manifest);
   if (components.hasSidecarPane && !components.hasSidecarPane.title) {
     components.hasSidecarPane.title = displayName;
   }
@@ -745,7 +1307,7 @@ function scanSinglePluginFolder(
           : '';
   const canUninstall = scope === 'global' && !samePluginName(dirName, PLUGIN_ID);
 
-  const activation = classifyActivationRequirement(components.capabilities);
+  const activation = classifyActivationRequirement(components.capabilities, { installedDir: dirName });
 
   const hasGitDir = existsSync(join(fullDir, '.git'));
   const isGitManaged = Boolean(!receipt && hasGitDir);
@@ -799,9 +1361,11 @@ function scanSinglePluginFolder(
     canUninstall,
     uninstallDisabledReason,
     hasMcp: components.hasMcp,
+    mcpConfigPath: components.mcpConfigPath,
     mcpServerKeys: components.mcpServerKeys,
     hasHooks: components.hasHooks,
     hasRules: components.hasRules,
+    hasNativeTheme: components.hasNativeTheme,
     skills: components.skills,
     agents: components.agents,
     agentEntries: components.agentEntries,
@@ -852,12 +1416,17 @@ function appendRootInventorySignature(parts, rootDir, label) {
     parts.push(
       d,
       statSignature(full, true),
+      statSignature(join(full, '.antigravity-plugin', 'plugin.json')),
       statSignature(join(full, 'plugin.json')),
       statSignature(join(full, 'package.json')),
       statSignature(join(full, '.agy-market-receipt.json')),
       statSignature(join(full, 'hooks.json')),
       statSignature(join(full, 'hooks', 'hooks.json')),
       statSignature(join(full, 'mcp_config.json')),
+      statSignature(join(full, 'mcp.json')),
+      statSignature(join(full, 'com.google.antigravity', 'mcp_config.json')),
+      statSignature(join(full, 'themes')),
+      statSignature(join(full, 'sidecars')),
       statSignature(join(full, '.git')),
     );
   }
@@ -1253,20 +1822,38 @@ function escapeRegExp(str) {
  */
 export function applyScopedIsolationRewrite(stagingBundleDir, { canonicalName, scopedName, fallbackDisplayName = '', writeText = writeFileSync }) {
   const absRoot = resolve(stagingBundleDir);
-  const manifestPath = join(absRoot, 'plugin.json');
-  if (!lstatSync(manifestPath).isFile()) throw new Error('ERR_MANIFEST_INVALID: Expected a regular plugin.json');
-  const rawManifest = parseJsonc(readFileSync(manifestPath, 'utf8'));
+  const dotManifestPath = join(absRoot, '.antigravity-plugin', 'plugin.json');
+  const rootManifestPath = join(absRoot, 'plugin.json');
+  const hasDotManifest = existsSync(dotManifestPath);
+  const hasRootManifest = existsSync(rootManifestPath);
+  const primaryManifestPath = hasDotManifest ? dotManifestPath : rootManifestPath;
+  if (!lstatSync(primaryManifestPath).isFile()) {
+    throw new Error('ERR_MANIFEST_INVALID: Expected a regular plugin.json');
+  }
+  const rawManifest = parseJsonc(readFileSync(primaryManifestPath, 'utf8'));
   const oldName = String(rawManifest.name || canonicalName || '').trim();
 
   const nextManifest = sanitizeNativePluginManifest({
     ...rawManifest,
     name: scopedName,
-    displayName: rawManifest.displayName || fallbackDisplayName || oldName,
+    displayName: rawManifest.displayName || rawManifest.display_name || fallbackDisplayName || oldName,
   });
   // Never inject `"disabled": true` — preserve one-click immediate activation!
   delete nextManifest.disabled;
 
-  writeText(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8');
+  const serializedManifest = `${JSON.stringify(nextManifest, null, 2)}\n`;
+  if (hasDotManifest) {
+    if (!lstatSync(dotManifestPath).isFile()) {
+      throw new Error('ERR_MANIFEST_INVALID: Expected a regular .antigravity-plugin/plugin.json');
+    }
+    writeText(dotManifestPath, serializedManifest, 'utf8');
+  }
+  if (hasRootManifest || !hasDotManifest) {
+    if (hasRootManifest && !lstatSync(rootManifestPath).isFile()) {
+      throw new Error('ERR_MANIFEST_INVALID: Expected a regular plugin.json');
+    }
+    writeText(rootManifestPath, serializedManifest, 'utf8');
+  }
 
   const compatibilityNotes = [];
   const oldTokens = [...new Set([oldName, canonicalName].filter(Boolean))];

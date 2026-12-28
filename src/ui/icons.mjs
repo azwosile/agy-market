@@ -54,6 +54,12 @@ const PATHS = {
   wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9Z"/>',
+  puzzle: '<path d="M19.44 12.97c.04-.32.06-.64.06-.97s-.02-.65-.06-.97a2 2 0 0 0-1.94-1.78h-1a1.5 1.5 0 0 1-1.5-1.5v-1a2 2 0 0 0-1.78-1.94c-.32-.04-.64-.06-.97-.06s-.65.02-.97.06A2 2 0 0 0 9.5 6.75v1A1.5 1.5 0 0 1 8 9.25H7a2 2 0 0 0-1.94 1.78c-.04.32-.06.64-.06.97s.02.65.06.97A2 2 0 0 0 7 14.75h1a1.5 1.5 0 0 1 1.5 1.5v1a2 2 0 0 0 1.78 1.94c.32.04.64.06.97.06s.65-.02.97-.06a2 2 0 0 0 1.78-1.94v-1a1.5 1.5 0 0 1 1.5-1.5h1a2 2 0 0 0 1.94-1.78Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  moon: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>',
 };
 
 export function icon(name, size = 14, extraClass = '') {
@@ -70,6 +76,9 @@ export const BADGE_ICON_MAP = Object.freeze({
   'mcp-remote': 'globe',
   'lifecycle-hooks': 'hook',
   'host-enhancement': 'sparkle',
+  'native-theme': 'palette',
+  'mcp-app': 'puzzle',
+  'scheduled-automation': 'clock',
 });
 
 export function badgeIcon(badgeId, size = 11) {

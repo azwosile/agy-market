@@ -710,7 +710,7 @@ function applyIgnoredConflictsFilter(report, ignoredIds = []) {
         catalogId,
         capabilities: mergedCaps,
         hostEnhancementKind: mergedCaps.hostEnhancementKind,
-        activation: classifyActivationRequirement(mergedCaps),
+        activation: classifyActivationRequirement(mergedCaps, { installedDir: loc.dir }),
       };
     });
 

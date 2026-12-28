@@ -9,6 +9,7 @@ import {
   MAX_IGNORED_CONFLICTS,
   PLUGIN_JSON_ALLOWED_KEYS,
   PRIVILEGE_ESCALATION_BADGES,
+  REVIEW_REASON_SET,
 } from './constants.mjs';
 
 export function parseJsonc(rawText) {
@@ -95,6 +96,12 @@ export function sanitizeNativePluginManifest(rawManifest) {
       continue;
     }
     clean[key] = val;
+  }
+  if (!clean.displayName && typeof rawManifest.display_name === 'string' && rawManifest.display_name.trim()) {
+    clean.displayName = rawManifest.display_name;
+  }
+  if (!clean.suggestedPrompts && Array.isArray(rawManifest.suggested_prompts) && rawManifest.suggested_prompts.length > 0) {
+    clean.suggestedPrompts = rawManifest.suggested_prompts;
   }
   if (typeof clean.name !== 'string' || !clean.name.trim()) {
     throw new Error('ERR_MANIFEST_NAME: plugin.json requires a non-empty "name"');
@@ -193,6 +200,57 @@ export function toPublicPrefs(prefs = {}) {
   };
 }
 
+const OPAQUE_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const ALPHA_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+function sanitizeThemePreviewItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return null;
+  const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : id;
+  const mode = String(raw.mode || '').trim().toLowerCase() === 'light' ? 'light' : 'dark';
+  const rawSeeds = raw.seeds && typeof raw.seeds === 'object' && !Array.isArray(raw.seeds) ? raw.seeds : {};
+  const seeds = {};
+  for (const key of ['background', 'foreground', 'primary']) {
+    if (typeof rawSeeds[key] === 'string' && OPAQUE_HEX_COLOR_RE.test(rawSeeds[key].trim())) {
+      seeds[key] = rawSeeds[key].trim();
+    }
+  }
+  if (typeof rawSeeds.card === 'string' && ALPHA_HEX_COLOR_RE.test(rawSeeds.card.trim())) {
+    seeds.card = rawSeeds.card.trim();
+  }
+  return {
+    id,
+    label,
+    mode,
+    seeds,
+    hasWallpapers: Boolean(raw.hasWallpapers),
+  };
+}
+
+function mergeThemesPreview(listA = [], listB = [], maxItems = 4) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...(Array.isArray(listA) ? listA : []), ...(Array.isArray(listB) ? listB : [])]) {
+    const clean = sanitizeThemePreviewItem(raw);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function mergeReviewReasons(listA = [], listB = []) {
+  const out = new Set();
+  for (const item of [...(Array.isArray(listA) ? listA : []), ...(Array.isArray(listB) ? listB : [])]) {
+    if (typeof item === 'string' && REVIEW_REASON_SET.has(item)) {
+      out.add(item);
+    }
+  }
+  return [...out].sort();
+}
+
 export function mergeCapabilityProfiles(a = {}, b = {}) {
   const capA = a && typeof a === 'object' ? a : {};
   const capB = b && typeof b === 'object' ? b : {};
@@ -203,6 +261,11 @@ export function mergeCapabilityProfiles(a = {}, b = {}) {
   if (hostEnhancementKind.length > 0 && !badges.includes('host-enhancement')) {
     badges.push('host-enhancement');
   }
+  const themesPreview = mergeThemesPreview(capA.themesPreview, capB.themesPreview);
+  if (themesPreview.length > 0 && !badges.includes('native-theme')) {
+    badges.push('native-theme');
+  }
+  const reviewReasons = mergeReviewReasons(capA.reviewReasons, capB.reviewReasons);
   return {
     badges,
     rulesEstimatedTokens: Math.max(Number(capA.rulesEstimatedTokens || 0), Number(capB.rulesEstimatedTokens || 0)),
@@ -210,6 +273,8 @@ export function mergeCapabilityProfiles(a = {}, b = {}) {
     mcpRemoteDomains: [...new Set([...(capA.mcpRemoteDomains || []), ...(capB.mcpRemoteDomains || [])])].sort(),
     hookEvents: [...new Set([...(capA.hookEvents || []), ...(capB.hookEvents || [])])].sort(),
     hostEnhancementKind,
+    themesPreview,
+    reviewReasons,
   };
 }
 

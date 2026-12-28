@@ -94,6 +94,18 @@ html[data-theme="light"] {
   --b-subtle-fg: #334155;
   --b-subtle-bd: rgba(15, 23, 42, 0.13);
 
+  --b-pink-bg: rgba(219, 39, 119, 0.095);
+  --b-pink-fg: #be185d;
+  --b-pink-bd: rgba(219, 39, 119, 0.24);
+
+  --b-indigo-bg: rgba(79, 70, 229, 0.1);
+  --b-indigo-fg: #4338ca;
+  --b-indigo-bd: rgba(79, 70, 229, 0.26);
+
+  --b-teal-bg: rgba(13, 148, 136, 0.095);
+  --b-teal-fg: #0f766e;
+  --b-teal-bd: rgba(13, 148, 136, 0.24);
+
   --m-shadow-card:
     0 8px 24px -12px rgba(15, 23, 42, 0.14),
     0 1px 3px rgba(15, 23, 42, 0.06);

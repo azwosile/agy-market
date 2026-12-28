@@ -5,7 +5,7 @@ description: Open the AGY Market visual community plugin marketplace pane, searc
 
 # AGY Market · 反重力社区插件市场 (`agy-market`)
 
-`agy-market` provides a Sidebar marketplace panel inside Google Antigravity for discovering, inspecting, and installing language-agnostic community plugins (`skills/`, `rules/`, `agents/`, Sidebar UIs, and Python/Rust/Go/Node MCP bundles), including direct preflight installation from any GitHub plugin URL.
+`agy-market` provides a Sidebar marketplace panel inside Google Antigravity for discovering, inspecting, and installing language-agnostic community plugins (`skills/`, `rules/`, `agents/`, `themes/`, Sidebar UIs, MCP Apps, scheduled automations, and Python/Rust/Go/Node MCP bundles), including direct preflight installation from any GitHub plugin URL.
 
 ---
 
@@ -15,7 +15,7 @@ Whenever the user wants to browse, search, install, or update community plugins 
 
 - [AGY Market](sidecar://agy-market/market_pane/)
 
-To manage `agy-market` itself on Antigravity's native Customizations page, emit:
+To manage `agy-market` itself on Antigravity's native **Plugins (Customizations)** page, emit:
 
 - [AGY Market](customization://agy-market)
 
@@ -65,8 +65,9 @@ When the user provides any GitHub repository URL that is not yet indexed in the 
 Follow Antigravity's host lifecycle guardrails strictly:
 
 1. **Always key `customization://<dir>` links on the install directory `<dir>`** (e.g. `customization://agy-wallpaper-prism` or `customization://dev-team--quick-note` for scoped Track-2 installs), **never** on `plugin.json.name` when `<dir>` differs, and **never** emit `plugin://` or `plugins://` links.
-2. **Never edit `~/.gemini/config/config.json` or call restricted mutation RPCs** (`JetboxWriteState`, `DeletePlugin`, `InstallCustomization`). Give the user `[<DisplayName>](customization://<dir>)` when they want to open Antigravity's native Customizations page.
+2. **Never edit `~/.gemini/config/config.json` or call restricted mutation RPCs** (`JetboxWriteState`, `DeletePlugin`, `InstallCustomization`). Give the user `[<DisplayName>](customization://<dir>)` when they want to open Antigravity's native **Plugins (Customizations)** page (also required to review and enable plugins that declare MCP `variables`, Sidecar `agent_permissions`, or Sidecar `arguments`).
 3. If an installed plugin also provides an Auxiliary Pane Sidebar view and is enabled, surface its `sidecar://<dir>/<sidecar_folder>/` pill alongside its `customization://<dir>` link.
+4. **Native Theme Plugins (`themes/*.json` / `/theme`)**: Installing a `native-theme` plugin does not automatically switch the active appearance preset. Always guide the user to open `[<DisplayName>](customization://<dir>)` under **Plugins > Installed** and click **Apply** on the theme card (or switch anytime under **Settings > Appearance > Preset**). To create or tweak a custom native theme from scratch, suggest running `/theme` in chat.
 
 ---
 
@@ -75,10 +76,13 @@ Follow Antigravity's host lifecycle guardrails strictly:
 When summarizing plugins from the AGY Market catalog, present capability badges transparently and non-alarmingly:
 
 - `🟢 纯声明式技能` (`declarative-only`, `Declarative Skill`): Pure `SKILL.md` / subagent markdown; no background processes or hooks.
+- `🎨 原生主题` (`native-theme`, `Native Theme`): Bundles native Antigravity palettes, syntax highlighting, and optional wallpapers in `themes/*.json` (non-invasive, zero CDP; activate via **Apply** in **Plugins > Installed**).
 - `🔵 常驻规则 (~N tok)` (`global-rules`): Contains `rules/*.md` loaded while enabled.
 - `🟣 Sidebar 侧边栏` (`sidecar-ui`, `Sidebar Panel`): Provides a visual interactive panel in the right Sidebar.
-- `🟠 本地 MCP 进程` (`mcp-stdio`) / `🌐 远程 MCP 服务` (`mcp-remote`): Provides MCP tools via `mcp_config.json`.
-- `🔶 生命周期钩子 (Hooks)` (`lifecycle-hooks`): Subscribes to lifecycle events via `hooks.json`.
+- `⏰ 定时自动化` (`scheduled-automation`, `Scheduled Automation`): Runs recurring background tasks via `sidecar.json` `"builtin": "schedule"`.
+- `🟠 本地 MCP 进程` (`mcp-stdio`) / `🌐 远程 MCP 服务` (`mcp-remote`): Provides MCP tools via `mcp_config.json` or Agent Plugins `mcp.json`.
+- `🧩 MCP 应用界面` (`mcp-app`, `MCP App UI`): Ships interactive `ui://` HTML interfaces (inline, side panel, full-page, or custom file viewer) for MCP tools.
+- `🔶 生命周期钩子 (Hooks)` (`lifecycle-hooks`): Subscribes to lifecycle events via native or Agent Plugins 1.1.0 portable `hooks.json`.
 - `💡 宿主界面增强` (`host-enhancement`): Uses CDP or `app.asar` workbench enhancements (e.g. acrylic skins or companion widgets). Fully welcomed in Track 1; describe neutrally as a UI enhancement.
 
 ---

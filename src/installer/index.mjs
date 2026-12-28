@@ -32,6 +32,7 @@ import {
   normalizeRepoUrl,
   readHostEnabledMapReadOnly,
   resolveInstallPreflight,
+  resolvePluginManifestPath,
   samePluginName,
   resolveLocalPluginSource,
   scanLocalPluginComponents,
@@ -387,21 +388,27 @@ function tryMoveDirToStagingTrash(dirPath, { dataDir, nowMs, renameFn, prefix = 
   return { moved: true, error: null };
 }
 
+function hasAnyPluginManifest(pluginDir) {
+  return existsSync(join(pluginDir, '.antigravity-plugin', 'plugin.json')) || existsSync(join(pluginDir, 'plugin.json'));
+}
+
 function stripDisabledFlagFromManifest(pluginDir) {
-  const manifestPath = join(pluginDir, 'plugin.json');
-  if (!existsSync(manifestPath)) return false;
-  try {
-    const raw = parseJsonc(readFileSync(manifestPath, 'utf8'));
-    if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'disabled')) {
-      const clean = sanitizeNativePluginManifest(raw);
-      delete clean.disabled;
-      writeFileSync(manifestPath, `${JSON.stringify(clean, null, 2)}\n`, 'utf8');
-      return true;
+  let changed = false;
+  for (const manifestPath of [join(pluginDir, '.antigravity-plugin', 'plugin.json'), join(pluginDir, 'plugin.json')]) {
+    if (!existsSync(manifestPath)) continue;
+    try {
+      const raw = parseJsonc(readFileSync(manifestPath, 'utf8'));
+      if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'disabled')) {
+        const clean = sanitizeNativePluginManifest(raw);
+        delete clean.disabled;
+        writeFileSync(manifestPath, `${JSON.stringify(clean, null, 2)}\n`, 'utf8');
+        changed = true;
+      }
+    } catch {
+      /* ignore malformed manifest */
     }
-  } catch {
-    /* ignore malformed manifest */
   }
-  return false;
+  return changed;
 }
 
 function annotateLockError(err, stage, relPath = '') {
@@ -722,7 +729,7 @@ function cleanupLockedPluginDir({
 
   try {
     // Priority unload: isolate/remove manifest & entry configs first so host drops the plugin immediately
-    for (const priorityRel of ['plugin.json', 'hooks.json', 'mcp_config.json']) {
+    for (const priorityRel of ['.antigravity-plugin/plugin.json', 'plugin.json', 'hooks.json', 'mcp_config.json', 'mcp.json']) {
       const p = join(targetDir, priorityRel);
       const { stat: lst, error: statErr } = tryLstatSync(p);
       if (statErr || !lst) continue;
@@ -847,7 +854,7 @@ function toggleUnderLock({
   const hostEnabled = readHostEnabledMapReadOnly(configDir).get(safeDir);
   if (hostEnabled === false) {
     throw new Error(
-      `ERR_HOST_DISABLED: Plugin "${safeDir}" is disabled in Antigravity config.json; re-enable it in Antigravity Settings`,
+      `ERR_HOST_DISABLED: Plugin "${safeDir}" is disabled in Antigravity Plugins (Customizations); re-enable it under Plugins > Installed`,
     );
   }
 
@@ -872,9 +879,9 @@ function toggleUnderLock({
   // Disable -> Park `${pluginsDir}/${dir}` into `${dataDir}/disabled-plugins/${dir}`
   // ------------------------------------------------------------------------
   if (!enabled) {
-    if (!existsSync(join(activePath, 'plugin.json'))) {
-      if (existsSync(join(parkedPath, 'plugin.json'))) {
-        const activation = classifyActivationRequirement(baseCaps, { action: 'disable' });
+    if (!hasAnyPluginManifest(activePath)) {
+      if (hasAnyPluginManifest(parkedPath)) {
+        const activation = classifyActivationRequirement(baseCaps, { action: 'disable', installedDir: safeDir });
         return {
           ok: true,
           dir: safeDir,
@@ -926,7 +933,7 @@ function toggleUnderLock({
             return true;
           },
         });
-        if (!existsSync(join(staging, 'plugin.json'))) {
+        if (!hasAnyPluginManifest(staging)) {
           throw new Error(`ERR_PLUGIN_DISABLE_FAILED: Staged backup for "${safeDir}" is incomplete (missing plugin.json).`);
         }
         renameSync(staging, parkedPath);
@@ -935,65 +942,73 @@ function toggleUnderLock({
       }
     };
     const unloadActiveManifest = () => {
-      const manifestPath = join(activePath, 'plugin.json');
-      const initialRegistered = readRetiredBinariesSet(dataDir);
-      const newlyRegistered = new Set();
-      if (typeof unlinkOverride === 'function') {
-        try {
-          withLockRetrySync(() => unlinkFn(manifestPath));
-          return [];
-        } catch (unlinkErr) {
-          if (!LOCK_ERROR_CODES.has(unlinkErr?.code)) throw unlinkErr;
-          const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
-          newlyRegistered.add(normalizeLedgerPath(retiredPath));
-          recordRetiredBinaries(dataDir, [retiredPath]);
+      const manifestTargets = [
+        join(activePath, '.antigravity-plugin', 'plugin.json'),
+        join(activePath, 'plugin.json'),
+      ].filter((p) => existsSync(p));
+      const allRetired = [];
+      for (const manifestPath of manifestTargets) {
+        const initialRegistered = readRetiredBinariesSet(dataDir);
+        const newlyRegistered = new Set();
+        if (typeof unlinkOverride === 'function') {
           try {
-            withLockRetrySync(() => renameFn(manifestPath, retiredPath));
-            return [retiredPath];
-          } catch (renameErr) {
+            withLockRetrySync(() => unlinkFn(manifestPath));
+            continue;
+          } catch (unlinkErr) {
+            if (!LOCK_ERROR_CODES.has(unlinkErr?.code)) throw unlinkErr;
+            const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
+            newlyRegistered.add(normalizeLedgerPath(retiredPath));
+            recordRetiredBinaries(dataDir, [retiredPath]);
+            try {
+              withLockRetrySync(() => renameFn(manifestPath, retiredPath));
+              allRetired.push(retiredPath);
+              continue;
+            } catch (renameErr) {
+              unrecordRetiredBinaries(dataDir, [retiredPath], {
+                preExisting: initialRegistered,
+                newlyRegistered,
+              });
+              throw renameErr;
+            }
+          }
+        }
+
+        // NTFS rename-before-delete: isolate plugin.json via ledger-first rename before best-effort
+        // unlink so activePath/plugin.json never enters STATUS_DELETE_PENDING.
+        const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
+        newlyRegistered.add(normalizeLedgerPath(retiredPath));
+        recordRetiredBinaries(dataDir, [retiredPath]);
+        try {
+          withLockRetrySync(() => renameSync(manifestPath, retiredPath));
+        } catch (renameErr) {
+          unrecordRetiredBinaries(dataDir, [retiredPath], {
+            preExisting: initialRegistered,
+            newlyRegistered,
+          });
+          throw renameErr;
+        }
+        try {
+          unlinkFn(retiredPath);
+          if (isConfirmedAbsentOnDisk(retiredPath)) {
             unrecordRetiredBinaries(dataDir, [retiredPath], {
               preExisting: initialRegistered,
               newlyRegistered,
             });
-            throw renameErr;
+          } else {
+            allRetired.push(retiredPath);
+          }
+        } catch (unlinkErr) {
+          if (unlinkErr?.code === 'ENOENT' && isConfirmedAbsentOnDisk(retiredPath)) {
+            unrecordRetiredBinaries(dataDir, [retiredPath], {
+              preExisting: initialRegistered,
+              newlyRegistered,
+            });
+          } else {
+            allRetired.push(retiredPath);
           }
         }
       }
-
-      // NTFS rename-before-delete: isolate plugin.json via ledger-first rename before best-effort
-      // unlink so activePath/plugin.json never enters STATUS_DELETE_PENDING.
-      const retiredPath = allocateUniqueRetiredPath(manifestPath, dataDir, nowMs, initialRegistered);
-      newlyRegistered.add(normalizeLedgerPath(retiredPath));
-      recordRetiredBinaries(dataDir, [retiredPath]);
-      try {
-        withLockRetrySync(() => renameSync(manifestPath, retiredPath));
-      } catch (renameErr) {
-        unrecordRetiredBinaries(dataDir, [retiredPath], {
-          preExisting: initialRegistered,
-          newlyRegistered,
-        });
-        throw renameErr;
-      }
-      try {
-        unlinkFn(retiredPath);
-        if (isConfirmedAbsentOnDisk(retiredPath)) {
-          unrecordRetiredBinaries(dataDir, [retiredPath], {
-            preExisting: initialRegistered,
-            newlyRegistered,
-          });
-          return [];
-        }
-        return [retiredPath];
-      } catch (unlinkErr) {
-        if (unlinkErr?.code === 'ENOENT' && isConfirmedAbsentOnDisk(retiredPath)) {
-          unrecordRetiredBinaries(dataDir, [retiredPath], {
-            preExisting: initialRegistered,
-            newlyRegistered,
-          });
-          return [];
-        }
-        return [retiredPath];
-      }
+      return allRetired;
     };
     const activeLinkInfo = isDirectorySymlinkOrJunction(pluginsDir, safeDir);
     if (activeLinkInfo.isSymlink) {
@@ -1084,8 +1099,8 @@ function toggleUnderLock({
   // ------------------------------------------------------------------------
   // Enable -> Unpark `${dataDir}/disabled-plugins/${dir}` -> `${pluginsDir}/${dir}`
   // ------------------------------------------------------------------------
-  if (!existsSync(join(parkedPath, 'plugin.json'))) {
-    if (existsSync(join(activePath, 'plugin.json'))) {
+  if (!hasAnyPluginManifest(parkedPath)) {
+    if (hasAnyPluginManifest(activePath)) {
       // Ensure real non-symlink dir & clean manifest even if already active
       const activeLinkInfo = isDirectorySymlinkOrJunction(pluginsDir, safeDir);
       if (activeLinkInfo.isSymlink) {
@@ -1211,7 +1226,7 @@ function toggleUnderLock({
     }
     // Fail-closed: if activePath still has plugin.json or any unverified user file / unknown
     // unreadable directory, refuse to touch activePath or delete parkedPath.
-    if (existsSync(join(activePath, 'plugin.json')) || !isOnlyPluginRemnantFiles(activePath, parkedPath)) {
+    if (hasAnyPluginManifest(activePath) || !isOnlyPluginRemnantFiles(activePath, parkedPath)) {
       throw new Error(`ERR_TARGET_DIR_EXISTS: Cannot enable "${safeDir}" because its active directory is occupied.`);
     }
     cleanupLockedPluginDir({
@@ -1517,10 +1532,11 @@ function fixConflictUnderLock({
   const srcPath = join(pluginsDir, safeTarget);
 
   if (type === 'isolate-rename') {
-    if (!existsSync(join(srcPath, 'plugin.json'))) {
+    const resolvedSrcManifest = resolvePluginManifestPath(srcPath);
+    if (!resolvedSrcManifest) {
       throw new Error(`ERR_PLUGIN_NOT_FOUND: Global plugin "${safeTarget}" not found`);
     }
-    const rawManifest = parseJsonc(readFileSync(join(srcPath, 'plugin.json'), 'utf8'));
+    const rawManifest = parseJsonc(readFileSync(resolvedSrcManifest.manifestPath, 'utf8'));
     const oldName = String(rawManifest?.name || safeTarget).trim();
     const newDir = suggestedDir
       ? assertSafePluginDir(suggestedDir, 'ERR_INVALID_SUGGESTED_DIR')
@@ -1863,16 +1879,16 @@ export async function installOrUpdateCatalogPlugin({
 
     const manifestPath = join(stagingBundleDir, 'plugin.json');
     const dotManifestPath = join(stagingBundleDir, '.antigravity-plugin', 'plugin.json');
-    if (!existsSync(manifestPath)) {
-      if (existsSync(dotManifestPath)) {
-        // Support `.antigravity-plugin/plugin.json` layout while preserving root mcp_config.json / assets / skills
-        const rawDotManifest = parseJsonc(readFileSync(dotManifestPath, 'utf8'));
-        const cleanDotManifest = sanitizeNativePluginManifest(rawDotManifest);
-        delete cleanDotManifest.disabled;
-        writeFileSync(manifestPath, `${JSON.stringify(cleanDotManifest, null, 2)}\n`, 'utf8');
-      } else {
-        throw new Error('ERR_STAGING_MISSING_MANIFEST: Extracted archive does not contain plugin.json');
-      }
+    // Per official build-plugins.md, `.antigravity-plugin/plugin.json` takes precedence over root `plugin.json`
+    if (existsSync(dotManifestPath)) {
+      const rawDotManifest = parseJsonc(readFileSync(dotManifestPath, 'utf8'));
+      const cleanDotManifest = sanitizeNativePluginManifest(rawDotManifest);
+      delete cleanDotManifest.disabled;
+      const serializedDot = `${JSON.stringify(cleanDotManifest, null, 2)}\n`;
+      writeFileSync(dotManifestPath, serializedDot, 'utf8');
+      writeFileSync(manifestPath, serializedDot, 'utf8');
+    } else if (!existsSync(manifestPath)) {
+      throw new Error('ERR_STAGING_MISSING_MANIFEST: Extracted archive does not contain plugin.json');
     }
 
     // Downloading can outlive a toggle, uninstall or another install in a different process.
@@ -1908,12 +1924,17 @@ export async function installOrUpdateCatalogPlugin({
       effectivePluginName = rw.manifest.name;
       compatibilityNotes = rw.compatibilityNotes;
     } else {
-      // Ensure 10-field purity & true one-click activation (never inject disabled: true)
-      const rawManifest = parseJsonc(readFileSync(manifestPath, 'utf8'));
+      // Ensure 15-field purity & true one-click activation (never inject disabled: true)
+      const authoritativeManifestPath = existsSync(dotManifestPath) ? dotManifestPath : manifestPath;
+      const rawManifest = parseJsonc(readFileSync(authoritativeManifestPath, 'utf8'));
       const cleanManifest = sanitizeNativePluginManifest(rawManifest);
       delete cleanManifest.disabled;
       effectivePluginName = cleanManifest.name;
-      writeFileSync(manifestPath, `${JSON.stringify(cleanManifest, null, 2)}\n`, 'utf8');
+      const serializedClean = `${JSON.stringify(cleanManifest, null, 2)}\n`;
+      writeFileSync(manifestPath, serializedClean, 'utf8');
+      if (existsSync(dotManifestPath)) {
+        writeFileSync(dotManifestPath, serializedClean, 'utf8');
+      }
     }
 
     if ((!existing || effectivePluginName !== existing.name) &&
@@ -1969,8 +1990,8 @@ export async function installOrUpdateCatalogPlugin({
       .sort();
 
     if (preflight.action === 'replace-local' && !existing.isSymlink) {
-      const hostEntry = /^(?:mcp_config\.json|hooks\.json|hooks\/hooks\.json|sidecars\.json|sidecars\/[^/]+\/sidecar\.json|skills\/[^/]+\/SKILL\.md|(?:agents|rules)\/[^/]+\.md)$/i;
-      const linkedComponent = /^(?:skills|agents|rules|hooks|sidecars)(?:\/[^/]+)?$/i;
+      const hostEntry = /^(?:\.antigravity-plugin\/plugin\.json|mcp_config\.json|mcp\.json|com\.google\.antigravity\/mcp_config\.json|hooks\.json|hooks\/hooks\.json|sidecars\.json|sidecars\/[^/]+\/sidecar\.json|skills\/[^/]+\/SKILL\.md|themes\/[^/]+\.json|agents\/[^/]+\/agent\.md|(?:agents|rules)\/[^/]+\.md)$/i;
+      const linkedComponent = /^(?:skills|agents|rules|hooks|sidecars|themes)(?:\/[^/]+)?$/i;
       const preserve = createPreserveMatcher(preservePaths, targetPluginDir);
       const links = new Set();
       const existingFiles = listAllRelFiles(targetPluginDir, { deferredLinks: links });
@@ -2085,6 +2106,7 @@ export async function installOrUpdateCatalogPlugin({
       reloadRequired,
       mcpRefreshed,
       action: preflight.action,
+      installedDir: targetDir,
     });
     const restartRequired = activation.level === 'host-restart' || syncStats.retiredBinaries.length > 0;
 
@@ -2228,8 +2250,8 @@ function removePluginUnderLock({
   // Snapshot manifest, receipt, capabilities, MCP state, and repoSlug BEFORE removing files
   // Inventory presents the active manifest first. A parked copy under the same name
   // becomes visible after removing the active one and can be managed separately.
-  const activeManifest = hasActive && existsSync(join(activeTarget, 'plugin.json'));
-  const parkedManifest = hasParked && existsSync(join(parkedTarget, 'plugin.json'));
+  const activeManifest = hasActive && hasAnyPluginManifest(activeTarget);
+  const parkedManifest = hasParked && hasAnyPluginManifest(parkedTarget);
   const snapshotDir = activeManifest || (hasActive && !parkedManifest) ? activeTarget : parkedTarget;
   const removeParked = snapshotDir === parkedTarget;
   const activeTargetCheck = tryLstatSync(activeTarget);
@@ -2239,8 +2261,9 @@ function removePluginUnderLock({
   const pending = readPendingPluginUpdate(dataDir, targets, resolvePluginsDir(configDir));
 
   let manifest = null;
-  const snapshotManifestPath = join(snapshotDir, 'plugin.json');
-  if (existsSync(snapshotManifestPath)) {
+  const resolvedSnapshotManifest = resolvePluginManifestPath(snapshotDir);
+  const snapshotManifestPath = resolvedSnapshotManifest ? resolvedSnapshotManifest.manifestPath : join(snapshotDir, 'plugin.json');
+  if (resolvedSnapshotManifest) {
     try {
       manifest = parseJsonc(readFileSync(snapshotManifestPath, 'utf8'));
     } catch {
@@ -2352,7 +2375,7 @@ function removePluginUnderLock({
         renameFn,
         hasCustomUnlinkOverride,
       });
-      const manifestGone = !existsSync(join(targetPath, 'plugin.json'));
+      const manifestGone = !hasAnyPluginManifest(targetPath);
       return {
         removed: manifestGone,
         locked: true,
@@ -2434,7 +2457,7 @@ function removePluginUnderLock({
   const locked = Boolean(parkedRes?.locked || activeRes?.locked);
   const lastError = activeRes?.error || parkedRes?.error || null;
   const manifestStillPresent =
-    targets.some(target => existsSync(join(target, 'plugin.json')));
+    targets.some(target => hasAnyPluginManifest(target));
   const removed =
     !manifestStillPresent &&
     Boolean((parkedRes ? parkedRes.removed : true) && (activeRes ? activeRes.removed : true));

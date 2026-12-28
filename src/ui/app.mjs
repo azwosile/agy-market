@@ -141,6 +141,7 @@ const state = {
   activeTab: 'discover', // 'discover' | 'favorites' | 'installed' | 'conflicts' | 'sources'
   search: '',
   category: 'all',
+  themeSubFilter: 'all', // 'all' | 'native-theme' | 'wallpapers' (active under category === 'ui-themes')
   sortBy: 'recommended', // 'recommended' | 'stars' | 'updated' | 'name'
   heroPluginsExpanded: false,
 
@@ -308,7 +309,10 @@ const apiErrorMessages = {
   ERR_UNSUPPORTED_ARCHIVE_FORMAT: ['请改用仓库主页、.tar.gz 或 .tgz 链接。', 'Use the repository homepage or a .tar.gz or .tgz archive.'],
   ERR_UNSUPPORTED_GITHUB_URL_PATH: ['请使用仓库主页、插件子目录或发行归档链接。', 'Use the repository homepage, a plugin subdirectory, or a release archive URL.'],
   ERR_GITHUB_REPO_NOT_FOUND: ['仓库不存在或无法访问。私有仓库需要在设置中配置有读取权限的 GitHub Token。', 'Repository not found or inaccessible. For a private repository, configure a GitHub token with read access in Settings.'],
-  ERR_HOST_DISABLED: ['请先在反重力设置中重新启用这个插件。', 'Re-enable this plugin in Antigravity Settings first.'],
+  ERR_HOST_DISABLED: [
+    '该插件在 Antigravity 宿主「Plugins (Customizations) > Installed」中被禁用（或因声明了变量/权限正等待宿主审核），请先在宿主中启用。',
+    'This plugin is disabled or awaiting host review in Antigravity Plugins (Customizations) > Installed. Review and enable it there first.',
+  ],
   ERR_DOWNLOAD_TOO_LARGE: ['下载文件超过了配置的大小上限。', 'The download exceeds the configured size limit.'],
   ERR_NOT_GZIP_ARCHIVE: ['下载内容不是有效的 gzip 归档。请检查下载源。', 'The download is not a valid gzip archive. Check the download source.'],
   ERR_NO_TARBALL_URL: ['目录条目缺少归档下载链接。', 'The catalog entry has no archive download URL.'],
@@ -386,10 +390,10 @@ function getScopeDisplay(scope) {
       raw: 'workspace',
       label: t('工作区', 'Workspace'),
       tooltip: t(
-        '工作区插件：安装于当前工作区 .agents/plugins/，仅对当前项目生效',
-        'Workspace plugin: installed in .agents/plugins/ for the current workspace only',
+        '工作区插件：安装于当前工作区 .agents/plugins/，仅对当前项目生效；Antigravity v2.43+ 受限模式（Workspace Trust / Restricted Mode）下工作区插件会被暂停，直到信任该工作区',
+        'Workspace plugin: installed in .agents/plugins/ for the current workspace only. In Antigravity v2.43+ Restricted Mode (Workspace Trust), workspace plugins stay paused until you trust the folder.',
       ),
-      searchTerms: 'workspace 工作区',
+      searchTerms: 'workspace 工作区 trust restricted',
     };
   }
   if (raw === 'builtin') {
@@ -669,7 +673,7 @@ function cleanBadgeText(badgeId, capabilities = {}) {
   if (badgeId === 'sidecar-ui') return t('Sidebar 侧边栏', 'Sidebar Panel');
   if (badgeId === 'declarative-only') return t('纯声明式技能', 'Declarative Skill');
   const raw = formatBadgeLabel(badgeId, capabilities, getLocale());
-  return String(raw || badgeId).replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\s]+/u, '').trim();
+  return String(raw || badgeId).replace(/^[\u{1F300}-\u{1FAFF}\u{2300}-\u{23FF}\u{2600}-\u{27BF}\uFE0F\s]+/u, '').trim();
 }
 
 function deriveDiscussionsUrl(repoUrl) {
@@ -685,9 +689,10 @@ function resolveCardAccent(pluginOrLocal, catEntry = null) {
   if (cats.length && CATEGORY_ACCENTS[cats[0]]) {
     return CATEGORY_ACCENTS[cats[0]];
   }
-  const badges = catEntry?.capabilities?.badges || pluginOrLocal?.capabilities?.badges || [];
-  if (badges.includes('host-enhancement')) return CATEGORY_ACCENTS['ui-themes'];
-  if (badges.includes('mcp-stdio') || badges.includes('mcp-remote')) return CATEGORY_ACCENTS['mcp-integrations'];
+  const badges = (pluginOrLocal?.capabilities?.badges?.length ? pluginOrLocal.capabilities.badges : null) || catEntry?.capabilities?.badges || [];
+  if (badges.includes('native-theme') || badges.includes('host-enhancement')) return CATEGORY_ACCENTS['ui-themes'];
+  if (badges.includes('scheduled-automation')) return CATEGORY_ACCENTS.automation;
+  if (badges.includes('mcp-stdio') || badges.includes('mcp-remote') || badges.includes('mcp-app')) return CATEGORY_ACCENTS['mcp-integrations'];
   if (badges.includes('sidecar-ui')) return CATEGORY_ACCENTS['developer-tools'];
   if (badges.includes('declarative-only')) return CATEGORY_ACCENTS['skills-workflows'];
   return CATEGORY_ACCENTS.other;
@@ -738,14 +743,16 @@ function resolvePluginLocalDirPath(dir, loc = null) {
   return `~/.gemini/config/plugins/${cleanDir}`;
 }
 
-function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation = 'update' } = {}) {
+function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation = 'update', installedDir = '' } = {}) {
   const act = sourceObj?.activation;
   const cap = sourceObj?.capabilities || capabilitiesFallback || {};
   const badges = Array.isArray(cap.badges) ? cap.badges : [];
   const hostKinds = Array.isArray(cap.hostEnhancementKind)
     ? cap.hostEnhancementKind.map((k) => String(k || '').toLowerCase())
     : [];
+  const reviewReasons = Array.isArray(cap.reviewReasons) ? cap.reviewReasons.filter(Boolean) : [];
   const hasAsar = Boolean(act?.requiresPatchScript || hostKinds.includes('app-asar'));
+  const custUri = installedDir ? `customization://${installedDir}` : act?.customizationUri || 'customization://<dir>';
 
   if (act && typeof act === 'object' && act.level) {
     if (!hasAsar || operation === 'uninstall') return act;
@@ -776,16 +783,35 @@ function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation
       reasonEn: 'Uses CDP UI enhancement; restart Antigravity with debug port to apply',
     };
   }
+  if (operation !== 'uninstall' && operation !== 'disable' && reviewReasons.length > 0) {
+    return {
+      level: 'needs-review',
+      needsHostReview: true,
+      reviewReasons,
+      customizationUri: custUri,
+      reasonZh: `该插件声明了需宿主确认的配置或权限，Antigravity 将先在 Plugins > Installed（${custUri}）中等待你审核启用`,
+      reasonEn: `This plugin declares setup variables or permissions; Antigravity holds it in Plugins > Installed (${custUri}) until you review and enable it`,
+    };
+  }
   if (
     badges.includes('sidecar-ui') ||
+    badges.includes('scheduled-automation') ||
     badges.includes('mcp-stdio') ||
     badges.includes('mcp-remote') ||
     badges.includes('lifecycle-hooks')
   ) {
     return {
       level: 'reload-pane',
-      reasonZh: '包含 Sidebar 侧边栏、MCP 进程或生命周期钩子，更新后建议重开侧边栏或刷新 MCP 连接',
-      reasonEn: 'Includes Sidebar panel, MCP server, or hooks; reopen Sidebar or refresh MCP',
+      reasonZh: '包含 Sidebar 侧边栏、定时自动化、MCP 进程或生命周期钩子，更新后建议重开侧边栏或刷新 MCP 连接',
+      reasonEn: 'Includes Sidebar panel, scheduled automation, MCP server, or hooks; reopen Sidebar or refresh MCP',
+    };
+  }
+  if (operation !== 'uninstall' && operation !== 'disable' && badges.includes('native-theme')) {
+    return {
+      level: 'instant',
+      applyThemeGuide: true,
+      reasonZh: '原生主题已安装就绪：请在 Plugins > Installed 点击主题卡片上的 Apply（或到 Settings > Appearance > Preset 切换预设）',
+      reasonEn: 'Native theme ready: click Apply on the theme card in Plugins > Installed (or switch under Settings > Appearance > Preset)',
     };
   }
   return {
@@ -849,6 +875,15 @@ function maybeTriggerRestartBanner({
               `This plugin modifies ${ASAR_LABEL} or CDP host enhancements; restart Antigravity to apply.`,
             ));
     }
+  } else if (activation?.level === 'needs-review' && op !== 'uninstall' && op !== 'disable') {
+    level = 'needs-review';
+    const custUri = pluginDir ? `customization://${pluginDir}` : activation?.customizationUri || 'customization://<dir>';
+    reason =
+      (getLocale() === 'en' ? activation?.reasonEn : activation?.reasonZh) ||
+      t(
+        `该插件声明了需宿主确认的参数或权限，请在 Antigravity 的 Plugins > Installed（${custUri}）完成审核并启用。`,
+        `This plugin declares parameters or permissions held for host review. Open Plugins > Installed (${custUri}) to review and enable it.`,
+      );
   } else if (reloadRequired || activation?.level === 'reload-pane') {
     level = 'reload-pane';
     reason =
@@ -1280,6 +1315,51 @@ function findSelectedLocal({ dir, scope, path }) {
     x.dir === dir && (!scope || x.scope === scope) && (!path || x.path === path));
 }
 
+function mergeInstalledCapabilities(loc, catEntry) {
+  const localCap = loc?.capabilities && typeof loc.capabilities === 'object' ? loc.capabilities : null;
+  const catCap = catEntry?.capabilities && typeof catEntry.capabilities === 'object' ? catEntry.capabilities : null;
+  const receiptCap =
+    loc?.receipt?.grantedCapabilities && typeof loc.receipt.grantedCapabilities === 'object'
+      ? loc.receipt.grantedCapabilities
+      : null;
+  if (!localCap && !catCap) return receiptCap || { badges: [] };
+  if (!catCap) return localCap;
+  if (!localCap) return catCap;
+
+  const mergeStrList = (a, b) => [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])])];
+  const mergedThemes = [];
+  const seenThemeIds = new Set();
+  for (const list of [localCap.themesPreview, catCap.themesPreview]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const key = String(item.id || item.label || '').trim().toLowerCase();
+      if (!key || seenThemeIds.has(key)) continue;
+      seenThemeIds.add(key);
+      mergedThemes.push(item);
+      if (mergedThemes.length >= 4) break;
+    }
+    if (mergedThemes.length >= 4) break;
+  }
+  const badges = mergeStrList(localCap.badges, catCap.badges);
+  const hostEnhancementKind = mergeStrList(localCap.hostEnhancementKind, catCap.hostEnhancementKind);
+  if (hostEnhancementKind.length > 0 && !badges.includes('host-enhancement')) badges.push('host-enhancement');
+  if (mergedThemes.length > 0 && !badges.includes('native-theme')) badges.push('native-theme');
+
+  return {
+    ...catCap,
+    ...localCap,
+    badges,
+    rulesEstimatedTokens: Math.max(Number(localCap.rulesEstimatedTokens || 0), Number(catCap.rulesEstimatedTokens || 0)),
+    mcpServers: mergeStrList(localCap.mcpServers, catCap.mcpServers),
+    mcpRemoteDomains: mergeStrList(localCap.mcpRemoteDomains, catCap.mcpRemoteDomains),
+    hookEvents: mergeStrList(localCap.hookEvents, catCap.hookEvents),
+    hostEnhancementKind,
+    themesPreview: mergedThemes,
+    reviewReasons: mergeStrList(localCap.reviewReasons, catCap.reviewReasons),
+  };
+}
+
 function buildLocalDetailModel(loc, catEntry) {
   const selection = { dir: loc.dir, scope: loc.scope || 'global', path: loc.path || '' };
   const installStatus = {
@@ -1315,8 +1395,8 @@ function buildLocalDetailModel(loc, catEntry) {
         url: catEntry.repository?.url || loc.repositoryUrl || loc.receipt?.repositoryUrl || '',
         pluginRoot: catEntry.repository?.pluginRoot || loc.receipt?.pluginRoot || '.',
       },
-      capabilities: catEntry.capabilities || loc.capabilities || loc.receipt?.grantedCapabilities || { badges: [] },
-      activation: catEntry.activation || loc.activation,
+      capabilities: mergeInstalledCapabilities(loc, catEntry),
+      activation: loc.activation || catEntry.activation,
       installStatus,
       _track: loc.receipt?.track || catEntry._track || 'verified',
     };
@@ -2040,7 +2120,7 @@ async function triggerInstall(
       const act = resolveActivationInfo(
         res.activation ? { ...plugin, activation: res.activation } : plugin,
         plugin.capabilities || {},
-        { operation: opKind },
+        { operation: opKind, installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, plugin);
       const restartInfo = maybeTriggerRestartBanner({
@@ -2055,13 +2135,19 @@ async function triggerInstall(
         requiresPatchScript: needsPatchScript,
       });
 
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       const noteSuffix = res.compatibilityNotes?.length ? ` (${res.compatibilityNotes[0]})` : '';
       showToast(
         `${t(isUpdate ? '更新已完成' : '安装已完成', isUpdate ? 'Updated' : 'Installed')}: ${res.installedDir} ${formatV(res.version)}${noteSuffix}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       await checkUpdates(false, { silent: true, allowWhileBusy: true });
@@ -2668,7 +2754,7 @@ async function triggerGithubUrlInstall() {
       const act = resolveActivationInfo(
         res.activation ? { ...pluginInfo, activation: res.activation } : pluginInfo,
         pluginInfo.capabilities || {},
-        { operation: opKind },
+        { operation: opKind, installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, pluginInfo);
       const restartInfo = maybeTriggerRestartBanner({
@@ -2683,12 +2769,18 @@ async function triggerGithubUrlInstall() {
         requiresPatchScript: needsPatchScript,
       });
 
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       showToast(
         `${t(isUpdate ? '更新已完成' : '安装已完成', isUpdate ? 'Updated' : 'Installed')}: ${installedDir}${installedVer ? ` ${formatV(installedVer)}` : ''}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       state.activeTab = 'installed';
@@ -2871,7 +2963,7 @@ async function triggerDirectPluginUpdate({
       const act = resolveActivationInfo(
         res.activation ? { ...(catEntry || loc || {}), activation: res.activation } : catEntry || loc || {},
         catEntry?.capabilities || loc?.capabilities || {},
-        { operation: 'update' },
+        { operation: 'update', installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, catEntry, loc);
       const restartInfo = maybeTriggerRestartBanner({
@@ -2885,12 +2977,18 @@ async function triggerDirectPluginUpdate({
         activation: act,
         requiresPatchScript: needsPatchScript,
       });
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       showToast(
         `${t('更新已完成', 'Updated')}: ${installedDir}${res.version ? ` ${formatV(res.version)}` : ''}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       await checkUpdates(false, { silent: true, allowWhileBusy: true });
@@ -3434,6 +3532,100 @@ async function copyText(text, key, toastMsg = '') {
 // Rendering Helpers (UI Components)
 // ==========================================================================
 
+const SAFE_THEME_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+function sanitizeUiThemeColor(raw, fallback = '') {
+  return typeof raw === 'string' && SAFE_THEME_HEX_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+function getThemesPreviewList(capabilities = {}) {
+  const raw = Array.isArray(capabilities?.themesPreview) ? capabilities.themesPreview : [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || item.label || '').trim();
+    if (!id) continue;
+    const label = String(item.label || item.id || '').trim() || id;
+    const mode = String(item.mode || '').toLowerCase() === 'light' ? 'light' : 'dark';
+    const seeds = item.seeds && typeof item.seeds === 'object' ? item.seeds : {};
+    out.push({
+      id,
+      label,
+      mode,
+      seeds: {
+        background: sanitizeUiThemeColor(seeds.background, mode === 'light' ? '#f8fafc' : '#0f172a'),
+        foreground: sanitizeUiThemeColor(seeds.foreground, mode === 'light' ? '#0f172a' : '#f1f5f9'),
+        primary: sanitizeUiThemeColor(seeds.primary, '#6366f1'),
+        card: sanitizeUiThemeColor(seeds.card, mode === 'light' ? '#ffffff' : '#1e293b'),
+      },
+      hasWallpapers: Boolean(item.hasWallpapers),
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function renderThemeSwatchStripHtml(capabilities = {}, { compact = true } = {}) {
+  const items = getThemesPreviewList(capabilities);
+  if (!items.length) return '';
+
+  if (compact) {
+    return `<div class="theme-swatch-strip" data-agy-theme-preview="1">${items
+      .map((item) => {
+        const modeTitle = item.mode === 'light' ? t('浅色主题', 'Light theme') : t('深色主题', 'Dark theme');
+        const tip = `${item.label} · ${modeTitle}${item.hasWallpapers ? ` · ${t('含壁纸', 'Includes wallpapers')}` : ''}`;
+        return `<span class="theme-swatch-chip" title="${escapeHtml(tip)}">
+          <span class="theme-swatch-mini" style="--sw-bg:${item.seeds.background}">
+            <span class="theme-swatch-dot" style="background:${item.seeds.card}"></span>
+            <span class="theme-swatch-dot" style="background:${item.seeds.primary}"></span>
+            <span class="theme-swatch-dot" style="background:${item.seeds.foreground}"></span>
+          </span>
+          <span class="theme-swatch-label">${escapeHtml(item.label)}</span>
+          <span class="theme-swatch-mode" aria-hidden="true">${icon(item.mode === 'light' ? 'sun' : 'moon', 10)}</span>
+          ${item.hasWallpapers ? `<span class="theme-swatch-wp">${icon('image', 9)}<span>${escapeHtml(t('壁纸', 'Wallpaper'))}</span></span>` : ''}
+        </span>`;
+      })
+      .join('')}</div>`;
+  }
+
+  return `
+    <div class="theme-preview-section" data-agy-theme-preview-detail="1">
+      <div class="theme-preview-section-head">
+        <span style="display:inline-flex;align-items:center;gap:6px">${icon('palette', 13)} ${escapeHtml(t('原生主题色板预览', 'Native Theme Palettes'))} (${items.length})</span>
+        <span class="muted" style="font-size:10.8px;font-weight:500">${escapeHtml(t('安装后在 Plugins > Installed 点击 Apply 应用', 'Click Apply in Plugins > Installed after install'))}</span>
+      </div>
+      <div class="theme-preview-grid">
+        ${items
+          .map((item) => {
+            const modeLabel = item.mode === 'light' ? t('浅色', 'Light') : t('深色', 'Dark');
+            return `
+              <div class="theme-detail-card">
+                <div class="theme-detail-canvas" style="--sw-bg:${item.seeds.background};--sw-card:${item.seeds.card};--sw-fg:${item.seeds.foreground};--sw-primary:${item.seeds.primary}">
+                  <span class="theme-detail-sample-card">${escapeHtml(item.label)}</span>
+                  <span class="theme-detail-accent-pill" aria-hidden="true"></span>
+                </div>
+                <div class="theme-detail-meta">
+                  <span class="theme-detail-name" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</span>
+                  <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                    ${item.hasWallpapers ? `<span class="theme-swatch-wp">${icon('image', 9)}<span>${escapeHtml(t('壁纸', 'Wallpaper'))}</span></span>` : ''}
+                    <span class="muted" style="display:inline-flex;align-items:center;gap:3px">${icon(item.mode === 'light' ? 'sun' : 'moon', 10)}<span>${escapeHtml(modeLabel)}</span></span>
+                  </span>
+                </div>
+                <div class="theme-detail-dots" aria-label="${escapeHtml(t('色板种子', 'Palette seeds'))}">
+                  <span class="theme-swatch-dot" style="background:${item.seeds.background}" title="background: ${item.seeds.background}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.card}" title="card: ${item.seeds.card}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.primary}" title="primary: ${item.seeds.primary}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.foreground}" title="foreground: ${item.seeds.foreground}"></span>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderBadgesHtml(capabilities = {}, { maxCount = 0 } = {}) {
   const loc = getLocale();
   const badges = Array.isArray(capabilities?.badges) ? capabilities.badges : [];
@@ -3574,10 +3766,16 @@ function renderToggleSliderHtml({ dir, enabled, canToggle, toggleDisabledReason 
     tooltip = t('当前面板运行中 · 不可在市场面板内停用自身', 'Active panel running — cannot disable self inside pane');
     labelText = t('启用', 'Enabled');
   } else if (reason === 'host-disabled') {
-    tooltip = t('已在 Antigravity 宿主设置中禁用，请通过宿主插件管理启用', 'Disabled by Antigravity host settings');
+    tooltip = t(
+      '已在 Antigravity 宿主「Plugins (Customizations) > Installed」中禁用或正等待宿主审核，请在宿主中启用',
+      'Disabled or awaiting host review in Antigravity Plugins (Customizations) > Installed',
+    );
     labelText = t('宿主已禁用', 'Host Disabled');
   } else if (reason === 'workspace') {
-    tooltip = t('工作区级插件（.agents/plugins）由当前仓库管理', 'Workspace plugin managed by current repository');
+    tooltip = t(
+      '工作区级插件（.agents/plugins）由当前仓库管理；Antigravity v2.43+ 受限模式（Workspace Trust）下暂停运行',
+      'Workspace plugin (.agents/plugins) managed by repository; paused in Antigravity v2.43+ Restricted Mode (Workspace Trust)',
+    );
     labelText = t('工作区', 'Workspace');
   } else if (reason === 'builtin') {
     tooltip = t('Antigravity 内置插件不可停用', 'Built-in Antigravity plugin');
@@ -3620,9 +3818,10 @@ function catalogSearchText(p) {
   const categories = (p.taxonomy?.categories || []).flatMap(id =>
     [id, CATEGORY_LABELS[id]?.zh, CATEGORY_LABELS[id]?.en]);
   const servers = (cap.mcpServers || []).map(server => typeof server === 'string' ? server : server?.name);
+  const themeTerms = (cap.themesPreview || []).flatMap((item) => [item?.id, item?.label, item?.mode, item?.hasWallpapers ? 'wallpaper 壁纸' : '']);
   return [p.displayName, p.canonicalName, p.scopedName, p.id, resolveCatalogDescription(p, 'zh'),
     resolveCatalogDescription(p, 'en'), ...categories, ...(p.taxonomy?.tags || []), ...labels, ...servers,
-    ...(cap.mcpRemoteDomains || [])].filter(Boolean).join(' ').toLowerCase();
+    ...(cap.mcpRemoteDomains || []), ...themeTerms].filter(Boolean).join(' ').toLowerCase();
 }
 
 function pluginRepositoryUrl(plugin) {
@@ -3676,6 +3875,13 @@ function getFilteredPlugins() {
     if (state.category !== 'all') {
       const cats = p.taxonomy?.categories || [];
       if (!cats.includes(state.category)) return false;
+      if (state.category === 'ui-themes' && state.themeSubFilter !== 'all') {
+        const badges = p.capabilities?.badges || [];
+        const previews = getThemesPreviewList(p.capabilities);
+        const isNativeTheme = badges.includes('native-theme') || previews.length > 0;
+        if (state.themeSubFilter === 'native-theme' && !isNativeTheme) return false;
+        if (state.themeSubFilter === 'wallpapers' && !previews.some((tItem) => tItem.hasWallpapers)) return false;
+      }
     }
     if (!q) return true;
     return catalogSearchText(p).includes(q);
@@ -3817,6 +4023,7 @@ function renderRestartBanner() {
   const rn = state.restartBanner;
   if (!rn) return '';
   const isHostRestart = rn.level === 'host-restart';
+  const isNeedsReview = rn.level === 'needs-review';
   const op = rn.operation || 'update';
   const hasPatchTargets = Boolean(rn.requiresPatchScript && op !== 'uninstall');
   const patchTargets = Array.isArray(rn.patchTargets) ? rn.patchTargets : [];
@@ -3835,6 +4042,11 @@ function renderRestartBanner() {
     bannerTitle = isHostRestart
       ? t('插件已停用，请重启反重力', 'Plugin disabled. Restart Antigravity.')
       : t('插件已停用，请关闭对应侧栏或刷新 MCP', 'Plugin disabled. Close its sidebar or refresh MCP.');
+  } else if (isNeedsReview) {
+    bannerTitle = t(
+      '安装已就绪：请在 Plugins (Customizations) > Installed 完成宿主审核并启用',
+      'Installed: review and enable in Plugins (Customizations) > Installed',
+    );
   } else if (op === 'enable' && hasPatchTargets) {
     bannerTitle = t('插件已启用，请按插件说明应用补丁并重启', 'Plugin enabled. Follow its patch instructions and restart.');
   } else if (hasPatchTargets) {
@@ -3862,14 +4074,15 @@ function renderRestartBanner() {
       : t('更新已就绪：建议重开目标侧边栏或刷新 MCP 生效', 'Update applied: reopen Sidebar or refresh MCP');
   }
   return `
-    <div class="restart-notice-banner ${isHostRestart ? 'is-host-restart' : 'is-reload-pane'}" role="status" aria-live="polite" data-agy-restart-banner="1">
+    <div class="restart-notice-banner ${isHostRestart ? 'is-host-restart' : isNeedsReview ? 'is-needs-review' : 'is-reload-pane'}" role="status" aria-live="polite" data-agy-restart-banner="1">
       <div class="restart-notice-main">
-        <div class="restart-notice-icon">${icon(hasPatchTargets ? 'terminal' : isHostRestart ? 'rocket' : 'refresh', 14)}</div>
+        <div class="restart-notice-icon">${icon(hasPatchTargets ? 'terminal' : isNeedsReview ? 'shield' : isHostRestart ? 'rocket' : 'refresh', 14)}</div>
         <div class="restart-notice-copy">
           <div class="restart-notice-title">
             <span>${escapeHtml(bannerTitle)}</span>
             ${rn.plugins.length ? `<span class="restart-notice-tags">${rn.plugins.map((n) => `<span class="restart-plugin-chip">${escapeHtml(n)}</span>`).join('')}</span>` : ''}
           </div>
+          ${isNeedsReview && rn.reasons?.length ? `<div class="muted" style="font-size:11.4px;line-height:1.45">${escapeHtml(rn.reasons[0])}</div>` : ''}
           ${
             hasPatchTargets && patchTargets.length > 0
               ? `<div class="restart-patch-actions">
@@ -4448,6 +4661,8 @@ function renderPluginCard(p, updateById, installedByDir, updateByDir = null) {
 
       <p class="card-desc" data-action="detail" data-id="${escapeHtml(p.id)}">${escapeHtml(desc)}</p>
 
+      ${renderThemeSwatchStripHtml(p.capabilities, { compact: true })}
+
       <div class="badge-row" data-action="detail" data-id="${escapeHtml(p.id)}" data-detail-tab="capabilities">
         ${catTagsHtml}
         ${renderBadgesHtml(p.capabilities, { maxCount: 3 })}
@@ -4502,7 +4717,7 @@ function renderSelfUpdateBanner() {
 }
 
 function getDiscoverFilterKey(prefs = state.serverState?.prefs || {}) {
-  return [state.search, state.category, state.sortBy, Boolean(prefs.enableExperimentalTrack2)].join('\u0001');
+  return [state.search, state.category, state.themeSubFilter, state.sortBy, Boolean(prefs.enableExperimentalTrack2)].join('\u0001');
 }
 
 function renderLoadMoreHtml(shown, total) {
@@ -4773,6 +4988,40 @@ function renderDiscoverView() {
 
     <div class="main-scroll">
       ${renderCatalogWarnings()}
+      ${
+        state.category === 'ui-themes'
+          ? (() => {
+              const allUiThemes = (state.serverState?.catalog?.plugins || []).filter((p) =>
+                (p.taxonomy?.categories || []).includes('ui-themes'),
+              );
+              const nativeThemeCount = allUiThemes.filter(
+                (p) => (p.capabilities?.badges || []).includes('native-theme') || getThemesPreviewList(p.capabilities).length > 0,
+              ).length;
+              const wpThemeCount = allUiThemes.filter((p) =>
+                getThemesPreviewList(p.capabilities).some((tItem) => tItem.hasWallpapers),
+              ).length;
+              return `<div class="theme-filter-strip" data-agy-theme-filter-strip="1">
+                <div class="theme-filter-pills" role="group" aria-label="${escapeHtml(t('原生主题筛选', 'Native theme filters'))}">
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'all' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="all">
+                    <span>${escapeHtml(t('全部美化', 'All Themes & UI'))}</span>
+                    <span class="cat-chip-n">${allUiThemes.length}</span>
+                  </button>
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'native-theme' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="native-theme">
+                    ${icon('palette', 11)}
+                    <span>${escapeHtml(t('原生主题', 'Native Themes'))}</span>
+                    <span class="cat-chip-n">${nativeThemeCount}</span>
+                  </button>
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'wallpapers' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="wallpapers">
+                    ${icon('image', 11)}
+                    <span>${escapeHtml(t('含壁纸', 'With Wallpapers'))}</span>
+                    <span class="cat-chip-n">${wpThemeCount}</span>
+                  </button>
+                </div>
+                <span class="theme-filter-tip">${escapeHtml(t('原生主题安装后在 Plugins > Installed 点击 Apply 即可切换，无需 CDP', 'Native themes apply via Plugins > Installed → Apply (zero CDP)'))}</span>
+              </div>`;
+            })()
+          : ''
+      }
       ${state.catalogError ? `<div class="empty-state" role="status">
         <div class="empty-title">${escapeHtml(t('目录加载失败', 'Could not load the catalog'))}</div>
         <div class="empty-sub">${escapeHtml(state.catalogError)}</div>
@@ -5098,7 +5347,7 @@ function renderInstalledCard(loc, updById, updByDir, catById, catByDir) {
   );
   const repoUrl = catEntry?.repository?.url || loc.repositoryUrl || loc.receipt?.repositoryUrl || '';
   const discussUrl = deriveDiscussionsUrl(repoUrl);
-  const badgesObj = catEntry?.capabilities || loc.capabilities || loc.receipt?.grantedCapabilities || { badges: [] };
+  const badgesObj = mergeInstalledCapabilities(loc, catEntry);
   const accent = resolveCardAccent(loc, catEntry);
   const localizedDesc = resolveInstalledDescription(loc, catEntry);
   const isParked = !loc.enabled;
@@ -5224,6 +5473,8 @@ function renderInstalledCard(loc, updById, updByDir, catById, catByDir) {
 
       <p class="card-desc" ${localDetailAttrs(loc)}>${escapeHtml(localizedDesc)}</p>
 
+      ${renderThemeSwatchStripHtml(badgesObj, { compact: true })}
+
       <div class="badge-row" ${localDetailAttrs(loc)} data-detail-tab="capabilities">
         ${badgesObj?.badges?.length ? renderBadgesHtml(badgesObj, { maxCount: 3 }) : ''}
       </div>
@@ -5297,7 +5548,8 @@ function renderInstalledView() {
     if (!q) return true;
     const localizedDesc = resolveInstalledDescription(loc, catEntry);
     const catDescObj = catEntry && typeof catEntry.description === 'object' ? catEntry.description : null;
-    const badges = (catEntry?.capabilities?.badges || loc.capabilities?.badges || loc.receipt?.grantedCapabilities?.badges || []).join(' ');
+    const mergedCap = mergeInstalledCapabilities(loc, catEntry);
+    const badges = (mergedCap.badges || []).join(' ');
     const trackHint = loc.receipt?.track === 'github-url' ? 'github url' : loc.receipt?.track || '';
     const scopeSearchTerms = getScopeDisplay(loc.scope).searchTerms;
     const hay = `${loc.displayName || ''} ${catEntry?.displayName || ''} ${loc.name || ''} ${loc.dir || ''} ${localizedDesc} ${loc.description || ''} ${catDescObj?.zh || ''} ${catDescObj?.en || ''} ${loc.scope || ''} ${scopeSearchTerms} ${trackHint} ${loc.receipt?.pluginRoot || ''} ${badges}`.toLowerCase();
@@ -6105,6 +6357,33 @@ function renderDetailDrawer() {
         : '';
 
     const drawerCatTagsHtml = renderCategoryTagsHtml(p.taxonomy?.categories, { maxCount: 0, clickable: false });
+    const drawerThemesHtml = renderThemeSwatchStripHtml(p.capabilities, { compact: false });
+    const hasNativeThemeBadge = Boolean(
+      (p.capabilities?.badges || []).includes('native-theme') || getThemesPreviewList(p.capabilities).length > 0,
+    );
+    const drawerReviewReasons = Array.isArray(p.capabilities?.reviewReasons) ? p.capabilities.reviewReasons : [];
+    const themeApplyTipHtml = hasNativeThemeBadge
+      ? `<div class="theme-apply-tip-box" data-agy-theme-apply-tip="1">
+          <div class="theme-apply-tip-head">${icon('palette', 13)}<span>${escapeHtml(t('应用原生主题指引', 'Applying Native Themes'))}</span></div>
+          <div>${escapeHtml(
+            t(
+              '安装或更新不会自动覆盖你当前的外观预设。请前往 Antigravity 左侧栏 Plugins (Customizations) > Installed 打开本插件并点击主题卡片上的 Apply（或在 Settings > Appearance > Preset 随时切换或还原 Default）。',
+              'Installing does not auto-switch your active preset. Open Plugins (Customizations) > Installed and click Apply on the theme card (or switch anytime under Settings > Appearance > Preset).',
+            ),
+          )}</div>
+        </div>`
+      : '';
+    const reviewGateTipHtml = drawerReviewReasons.length > 0
+      ? `<div class="review-gate-box" data-agy-review-gate-tip="1">
+          <div class="review-gate-head">${icon('shield', 13)}<span>${escapeHtml(t('Antigravity 宿主审核 / 配置提示', 'Antigravity Host Review & Setup Note'))}</span></div>
+          <div>${escapeHtml(
+            t(
+              `本插件声明了 ${drawerReviewReasons.join(', ')}。安装后 Antigravity 会将其暂留待审核状态，请前往 Plugins (Customizations) > Installed（${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}）填写参数或确认权限后启用。`,
+              `Declares ${drawerReviewReasons.join(', ')}. Antigravity holds it for host setup/review after install — open Plugins (Customizations) > Installed (${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}) to review and enable it.`,
+            ),
+          )}</div>
+        </div>`
+      : '';
     const asarGuideHtml = isAsarPlugin
       ? (() => {
           const patchGuide = buildAsarPatchGuidanceText('install');
@@ -6148,6 +6427,9 @@ function renderDetailDrawer() {
         ${drawerCatTagsHtml}
         ${renderBadgesHtml(p.capabilities)}
       </div>
+      ${drawerThemesHtml}
+      ${themeApplyTipHtml}
+      ${reviewGateTipHtml}
       ${asarGuideHtml}
       ${langTag}
       <div class="md-body">
@@ -6285,6 +6567,18 @@ function renderDetailDrawer() {
         <span class="mono">${escapeHtml((cap.hookEvents || []).join(', ') || '—')}</span>
         <span class="muted">Host Enhance</span>
         <span class="mono">${escapeHtml((cap.hostEnhancementKind || []).join(', ') || '—')}</span>
+        ${
+          Array.isArray(cap.reviewReasons) && cap.reviewReasons.length > 0
+            ? `<span class="muted">${escapeHtml(t('宿主审核项', 'Host Review'))}</span>
+               <span class="mono">${escapeHtml(cap.reviewReasons.join(', '))}</span>`
+            : ''
+        }
+        ${
+          getThemesPreviewList(cap).length > 0
+            ? `<span class="muted">${escapeHtml(t('原生主题', 'Native Themes'))}</span>
+               <span class="mono">${escapeHtml(getThemesPreviewList(cap).map((x) => `${x.label} (${x.mode})`).join(', '))}</span>`
+            : ''
+        }
       </div>
     `;
   } else if (state.detailTab === 'discuss') {
@@ -6704,6 +6998,8 @@ function renderGithubUrlModal() {
         </div>
 
         ${descText ? `<p class="gh-preview-desc">${escapeHtml(descText)}</p>` : ''}
+
+        ${renderThemeSwatchStripHtml(capabilities, { compact: true })}
 
         ${capabilities.badges?.length ? `<div class="badge-row">${renderBadgesHtml(capabilities)}</div>` : ''}
 
@@ -7431,11 +7727,21 @@ function handleActionClick(el, e, root) {
     const nextCategory = el.getAttribute('data-category') || 'all';
     if (nextCategory !== state.category) {
       state.visibleLimit = DISCOVER_PAGE_SIZE;
+      if (nextCategory !== 'ui-themes') {
+        state.themeSubFilter = 'all';
+      }
     }
     state.category = nextCategory;
     if (state.activeTab !== 'discover') {
       state.activeTab = 'discover';
     }
+    render();
+  } else if (action === 'theme-subfilter') {
+    e.stopPropagation();
+    cancelSearchDebounce();
+    const nextSub = el.getAttribute('data-subfilter') || 'all';
+    state.themeSubFilter = ['all', 'native-theme', 'wallpapers'].includes(nextSub) ? nextSub : 'all';
+    state.visibleLimit = DISCOVER_PAGE_SIZE;
     render();
   } else if (action === 'clear-search') {
     cancelSearchDebounce();
@@ -7446,6 +7752,7 @@ function handleActionClick(el, e, root) {
     cancelSearchDebounce();
     state.search = '';
     state.category = 'all';
+    state.themeSubFilter = 'all';
     state.visibleLimit = DISCOVER_PAGE_SIZE;
     render();
   } else if (action === 'load-more') {

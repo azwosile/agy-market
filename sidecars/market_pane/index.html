@@ -152,6 +152,18 @@
   --b-subtle-fg: #cbd5e1;
   --b-subtle-bd: rgba(148, 163, 184, 0.24);
 
+  --b-pink-bg: rgba(236, 72, 153, 0.14);
+  --b-pink-fg: #f472b6;
+  --b-pink-bd: rgba(244, 114, 182, 0.3);
+
+  --b-indigo-bg: rgba(99, 102, 241, 0.15);
+  --b-indigo-fg: #a5b4fc;
+  --b-indigo-bd: rgba(129, 140, 248, 0.32);
+
+  --b-teal-bg: rgba(20, 184, 166, 0.14);
+  --b-teal-fg: #2dd4bf;
+  --b-teal-bd: rgba(45, 212, 191, 0.3);
+
   /* Ambient Aurora orbs & optical depth shadows */
   --m-shadow-card:
     0 10px 28px -14px rgba(0, 0, 0, 0.72),
@@ -275,6 +287,18 @@
   --b-subtle-fg: #334155;
   --b-subtle-bd: rgba(15, 23, 42, 0.13);
 
+  --b-pink-bg: rgba(219, 39, 119, 0.095);
+  --b-pink-fg: #be185d;
+  --b-pink-bd: rgba(219, 39, 119, 0.24);
+
+  --b-indigo-bg: rgba(79, 70, 229, 0.1);
+  --b-indigo-fg: #4338ca;
+  --b-indigo-bd: rgba(79, 70, 229, 0.26);
+
+  --b-teal-bg: rgba(13, 148, 136, 0.095);
+  --b-teal-fg: #0f766e;
+  --b-teal-bd: rgba(13, 148, 136, 0.24);
+
   --m-shadow-card:
     0 8px 24px -12px rgba(15, 23, 42, 0.14),
     0 1px 3px rgba(15, 23, 42, 0.06);
@@ -395,6 +419,18 @@ html[data-theme="light"] {
   --b-subtle-bg: rgba(15, 23, 42, 0.055);
   --b-subtle-fg: #334155;
   --b-subtle-bd: rgba(15, 23, 42, 0.13);
+
+  --b-pink-bg: rgba(219, 39, 119, 0.095);
+  --b-pink-fg: #be185d;
+  --b-pink-bd: rgba(219, 39, 119, 0.24);
+
+  --b-indigo-bg: rgba(79, 70, 229, 0.1);
+  --b-indigo-fg: #4338ca;
+  --b-indigo-bd: rgba(79, 70, 229, 0.26);
+
+  --b-teal-bg: rgba(13, 148, 136, 0.095);
+  --b-teal-fg: #0f766e;
+  --b-teal-bd: rgba(13, 148, 136, 0.24);
 
   --m-shadow-card:
     0 8px 24px -12px rgba(15, 23, 42, 0.14),
@@ -2654,7 +2690,7 @@ html[data-theme="light"] .fav-btn.is-favorited {
   flex: 1 1 auto;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: clamp(18px, 2.2cqi, 32px) clamp(18px, 2.6cqi, 38px) 64px;
+  padding: clamp(18px, 2.2cqi, 32px) clamp(18px, 2.6cqi, 38px) 88px;
 }
 
 .quick-update-strip {
@@ -3529,6 +3565,297 @@ html[data-theme="light"] .fav-btn.is-favorited {
   background: var(--b-subtle-bg);
   color: var(--b-subtle-fg);
   border-color: var(--b-subtle-bd);
+}
+.cap-badge.tone-pink {
+  background: var(--b-pink-bg);
+  color: var(--b-pink-fg);
+  border-color: var(--b-pink-bd);
+}
+.cap-badge.tone-indigo {
+  background: var(--b-indigo-bg);
+  color: var(--b-indigo-fg);
+  border-color: var(--b-indigo-bd);
+}
+.cap-badge.tone-teal {
+  background: var(--b-teal-bg);
+  color: var(--b-teal-fg);
+  border-color: var(--b-teal-bd);
+}
+
+/* Native Theme Palette Swatch Strip (Card + Detail Drawer) */
+.theme-swatch-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.theme-swatch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px 3px 5px;
+  border-radius: var(--m-r-sm);
+  background: var(--m-inset-bg);
+  border: 1px solid var(--m-hairline);
+  font-size: 11px;
+  color: var(--m-text-2);
+  line-height: 1.25;
+}
+
+.theme-swatch-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  padding: 2.5px 4px;
+  border-radius: 5px;
+  border: 1px solid var(--m-hairline-strong);
+  background: var(--sw-bg, #111625);
+  flex-shrink: 0;
+}
+
+.theme-swatch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  flex-shrink: 0;
+}
+
+.theme-swatch-label {
+  font-weight: 600;
+  color: var(--m-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 120px;
+}
+
+.theme-swatch-mode {
+  display: inline-flex;
+  align-items: center;
+  color: var(--m-muted);
+  flex-shrink: 0;
+}
+
+.theme-swatch-wp {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: var(--m-r-pill);
+  background: var(--b-pink-bg);
+  color: var(--b-pink-fg);
+  border: 1px solid var(--b-pink-bd);
+  flex-shrink: 0;
+}
+
+/* Rich Theme Preview Grid inside Detail Drawer & GitHub URL Modal */
+.theme-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.theme-preview-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--m-text);
+}
+
+.theme-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.theme-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: var(--m-r-md);
+  background: var(--m-inset-bg);
+  border: 1px solid var(--m-hairline);
+}
+
+.theme-detail-canvas {
+  position: relative;
+  height: 36px;
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--sw-bg, #111625);
+  border: 1px solid var(--m-hairline-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.theme-detail-sample-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--sw-card, rgba(255, 255, 255, 0.08));
+  color: var(--sw-fg, #f4f7ff);
+  font-size: 10.5px;
+  font-weight: 650;
+  max-width: 72%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-detail-accent-pill {
+  width: 18px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--sw-primary, #6366f1);
+  flex-shrink: 0;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--sw-primary, #6366f1) 45%, transparent);
+}
+
+.theme-detail-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.theme-detail-name {
+  font-weight: 680;
+  color: var(--m-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-detail-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.theme-detail-dots .theme-swatch-dot {
+  width: 9px;
+  height: 9px;
+}
+
+/* Theme Store Quick Filter Strip under ui-themes */
+.theme-filter-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  border-radius: var(--m-r-md);
+  background: linear-gradient(95deg, var(--b-pink-bg), var(--m-accent-soft)), var(--m-card-bg);
+  border: 1px solid var(--b-pink-bd);
+  box-shadow: inset 0 1px 0 var(--m-specular);
+  font-size: 11.8px;
+}
+
+.theme-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--m-r-pill);
+  border: 1px solid var(--m-hairline);
+  background: var(--m-ctl-bg);
+  color: var(--m-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background var(--m-dur-fast) var(--m-ease-out), border-color var(--m-dur-fast) var(--m-ease-out), color var(--m-dur-fast) var(--m-ease-out);
+}
+
+.theme-filter-pill:hover {
+  background: var(--m-ctl-hover);
+  color: var(--m-text);
+}
+
+.theme-filter-pill.active {
+  background: var(--b-pink-bg);
+  border-color: var(--b-pink-bd);
+  color: var(--b-pink-fg);
+}
+
+.theme-filter-tip {
+  font-size: 11.2px;
+  color: var(--m-muted);
+}
+
+.theme-apply-tip-box,
+.review-gate-box {
+  padding: 9px 12px;
+  border-radius: var(--m-r-md);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.6px;
+  line-height: 1.5;
+  color: var(--m-text-2);
+}
+
+.theme-apply-tip-box {
+  background: linear-gradient(135deg, var(--b-pink-bg), var(--m-inset-bg));
+  border: 1px solid var(--b-pink-bd);
+}
+
+.review-gate-box {
+  background: linear-gradient(135deg, var(--b-indigo-bg), var(--m-inset-bg));
+  border: 1px solid var(--b-indigo-bd);
+}
+
+.theme-apply-tip-head,
+.review-gate-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 11.8px;
+}
+
+.theme-apply-tip-head {
+  color: var(--b-pink-fg);
+}
+
+.review-gate-head {
+  color: var(--b-indigo-fg);
+}
+
+.restart-notice-banner.is-needs-review {
+  background: linear-gradient(135deg, var(--b-indigo-bg), var(--m-card-bg));
+  border-color: var(--b-indigo-bd);
+}
+
+.restart-notice-banner.is-needs-review .restart-notice-icon {
+  background: var(--b-indigo-bg);
+  color: var(--b-indigo-fg);
+  border-color: var(--b-indigo-bd);
 }
 
 /* Category Micro-Tags (Taxonomy Pills — v2.0.2 glass pill + luminous dot) */
@@ -4768,7 +5095,7 @@ html[data-theme="light"] .fav-btn.is-favorited {
   flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 18px 24px;
+  padding: 16px 18px 96px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -6217,7 +6544,7 @@ html[data-theme="light"] .fav-btn.is-favorited {
   }
 
   .main-scroll {
-    padding: 14px 16px 52px;
+    padding: 14px 16px 76px;
   }
 
   .cards-grid {
@@ -6329,6 +6656,17 @@ html[data-theme="light"] .fav-btn.is-favorited {
   }
 }
 
+@container market (min-width: 720px) {
+  /* Bottom scroll clearance for Antigravity v2.36+ Floating Composer pill in wide/maximized side panel */
+  .main-scroll {
+    padding-bottom: 112px;
+  }
+
+  .drawer-body {
+    padding-bottom: 112px;
+  }
+}
+
 @container market (min-width: 960px) {
   .settings-panel {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -6347,7 +6685,7 @@ html[data-theme="light"] .fav-btn.is-favorited {
 
 @container market (min-width: 1020px) {
   .main-scroll {
-    padding: clamp(22px, 2.2cqi, 34px) clamp(24px, 2.6cqi, 40px) 64px;
+    padding: clamp(22px, 2.2cqi, 34px) clamp(24px, 2.6cqi, 40px) 124px;
   }
 
   .cards-grid {
@@ -6384,7 +6722,7 @@ const SUBMIT_PLUGIN_GUIDE_URL =
 const NOMINATE_PLUGIN_ISSUE_BASE_URL =
   'https://github.com/azwosile/agy-market-catalog/issues/new';
 const PLUGIN_DISPLAY_NAME = 'AGY Market · 反重力插件市场';
-const PLUGIN_VERSION = '2.2.2';
+const PLUGIN_VERSION = '2.3.0';
 const SIDECAR_ID = 'market_pane';
 const SIDECAR_URI = 'sidecar://agy-market/market_pane/';
 const CUSTOMIZATION_URI = 'customization://agy-market';
@@ -6428,9 +6766,16 @@ const PRIVILEGE_ESCALATION_BADGES = new Set([
   'mcp-stdio',
   'mcp-remote',
   'sidecar-ui',
+  'scheduled-automation',
   'host-enhancement',
   'global-rules',
 ]);
+const VALID_REVIEW_REASONS = Object.freeze([
+  'mcp-variables',
+  'sidecar-permissions',
+  'sidecar-arguments',
+]);
+const REVIEW_REASON_SET = new Set(VALID_REVIEW_REASONS);
 const CAPABILITY_BADGE_SPECS = Object.freeze({
   'declarative-only': {
     id: 'declarative-only',
@@ -6495,6 +6840,33 @@ const CAPABILITY_BADGE_SPECS = Object.freeze({
     descZh: '使用本地 CDP 调试桥或工作台界面增强机制（如毛玻璃主题、挂件），社区完全允许，温和提示。',
     descEn: 'Uses local CDP bridge or workbench UI enhancements (e.g. glass skins, companion widgets). Fully permitted.',
   },
+  'native-theme': {
+    id: 'native-theme',
+    tone: 'pink',
+    icon: '🎨',
+    zh: '🎨 原生主题',
+    en: 'Native Theme',
+    descZh: '通过 themes/*.json 提供 Antigravity 原生调色板、语法高亮与可选壁纸，免 CDP 零侵入，安装后在 Plugins > Installed 点击 Apply 即可应用。',
+    descEn: 'Provides native Antigravity palettes, syntax highlighting, and optional wallpapers via themes/*.json. Click Apply in Plugins > Installed to activate.',
+  },
+  'mcp-app': {
+    id: 'mcp-app',
+    tone: 'indigo',
+    icon: '🧩',
+    zh: '🧩 MCP 应用界面',
+    en: 'MCP App UI',
+    descZh: '为 MCP 工具提供内联卡片、侧边栏、全页或自定义文件查看器等交互式 HTML 应用界面。',
+    descEn: 'Provides interactive HTML app interfaces (inline, side panel, full-page, or custom file viewer) for MCP tools.',
+  },
+  'scheduled-automation': {
+    id: 'scheduled-automation',
+    tone: 'teal',
+    icon: '⏰',
+    zh: '⏰ 定时自动化',
+    en: 'Scheduled Automation',
+    descZh: '包含基于 builtin: "schedule" 的定时后台任务，按 Cron 计划自动执行命令或代理会话。',
+    descEn: 'Runs scheduled background tasks via builtin: "schedule" on a cron cadence.',
+  },
 });
 const CATEGORY_LABELS = Object.freeze({
   all: { zh: '全部插件', en: 'All Plugins' },
@@ -6556,7 +6928,7 @@ function scrubChildProcessEnv(baseEnv = process.env) {
   return clean;
 }
 
-return { formatBadgeLabel: formatBadgeLabel, toScopedPluginName: toScopedPluginName, scrubChildProcessEnv: scrubChildProcessEnv, PLUGIN_ID: PLUGIN_ID, SELF_CATALOG_ID: SELF_CATALOG_ID, SELF_REPO_URL: SELF_REPO_URL, SUBMIT_PLUGIN_GUIDE_URL: SUBMIT_PLUGIN_GUIDE_URL, NOMINATE_PLUGIN_ISSUE_BASE_URL: NOMINATE_PLUGIN_ISSUE_BASE_URL, PLUGIN_DISPLAY_NAME: PLUGIN_DISPLAY_NAME, PLUGIN_VERSION: PLUGIN_VERSION, SIDECAR_ID: SIDECAR_ID, SIDECAR_URI: SIDECAR_URI, CUSTOMIZATION_URI: CUSTOMIZATION_URI, MAX_TARBALL_BYTES: MAX_TARBALL_BYTES, MAX_FAVORITES: MAX_FAVORITES, MAX_IGNORED_CONFLICTS: MAX_IGNORED_CONFLICTS, PRIMARY_CATALOG_BASE_URL: PRIMARY_CATALOG_BASE_URL, RAW_GH_PAGES_CATALOG_BASE_URL: RAW_GH_PAGES_CATALOG_BASE_URL, PRIMARY_FETCH_TIMEOUT_MS: PRIMARY_FETCH_TIMEOUT_MS, UNVERIFIED_FETCH_TIMEOUT_MS: UNVERIFIED_FETCH_TIMEOUT_MS, LOCAL_INVENTORY_CACHE_TTL_MS: LOCAL_INVENTORY_CACHE_TTL_MS, GZIP_MIN_BYTES: GZIP_MIN_BYTES, GITHUB_API_BASE_URL: GITHUB_API_BASE_URL, UPDATE_CHECK_CACHE_TTL_MS: UPDATE_CHECK_CACHE_TTL_MS, DISCUSSIONS_CACHE_TTL_MS: DISCUSSIONS_CACHE_TTL_MS, CHINA_NPM_MIRRORS: CHINA_NPM_MIRRORS, CATALOG_NPM_PACKAGE: CATALOG_NPM_PACKAGE, PLUGIN_JSON_ALLOWED_KEYS: PLUGIN_JSON_ALLOWED_KEYS, PRIVILEGE_ESCALATION_BADGES: PRIVILEGE_ESCALATION_BADGES, CAPABILITY_BADGE_SPECS: CAPABILITY_BADGE_SPECS, CATEGORY_LABELS: CATEGORY_LABELS, DEFAULT_PREFS: DEFAULT_PREFS };
+return { formatBadgeLabel: formatBadgeLabel, toScopedPluginName: toScopedPluginName, scrubChildProcessEnv: scrubChildProcessEnv, PLUGIN_ID: PLUGIN_ID, SELF_CATALOG_ID: SELF_CATALOG_ID, SELF_REPO_URL: SELF_REPO_URL, SUBMIT_PLUGIN_GUIDE_URL: SUBMIT_PLUGIN_GUIDE_URL, NOMINATE_PLUGIN_ISSUE_BASE_URL: NOMINATE_PLUGIN_ISSUE_BASE_URL, PLUGIN_DISPLAY_NAME: PLUGIN_DISPLAY_NAME, PLUGIN_VERSION: PLUGIN_VERSION, SIDECAR_ID: SIDECAR_ID, SIDECAR_URI: SIDECAR_URI, CUSTOMIZATION_URI: CUSTOMIZATION_URI, MAX_TARBALL_BYTES: MAX_TARBALL_BYTES, MAX_FAVORITES: MAX_FAVORITES, MAX_IGNORED_CONFLICTS: MAX_IGNORED_CONFLICTS, PRIMARY_CATALOG_BASE_URL: PRIMARY_CATALOG_BASE_URL, RAW_GH_PAGES_CATALOG_BASE_URL: RAW_GH_PAGES_CATALOG_BASE_URL, PRIMARY_FETCH_TIMEOUT_MS: PRIMARY_FETCH_TIMEOUT_MS, UNVERIFIED_FETCH_TIMEOUT_MS: UNVERIFIED_FETCH_TIMEOUT_MS, LOCAL_INVENTORY_CACHE_TTL_MS: LOCAL_INVENTORY_CACHE_TTL_MS, GZIP_MIN_BYTES: GZIP_MIN_BYTES, GITHUB_API_BASE_URL: GITHUB_API_BASE_URL, UPDATE_CHECK_CACHE_TTL_MS: UPDATE_CHECK_CACHE_TTL_MS, DISCUSSIONS_CACHE_TTL_MS: DISCUSSIONS_CACHE_TTL_MS, CHINA_NPM_MIRRORS: CHINA_NPM_MIRRORS, CATALOG_NPM_PACKAGE: CATALOG_NPM_PACKAGE, PLUGIN_JSON_ALLOWED_KEYS: PLUGIN_JSON_ALLOWED_KEYS, PRIVILEGE_ESCALATION_BADGES: PRIVILEGE_ESCALATION_BADGES, VALID_REVIEW_REASONS: VALID_REVIEW_REASONS, REVIEW_REASON_SET: REVIEW_REASON_SET, CAPABILITY_BADGE_SPECS: CAPABILITY_BADGE_SPECS, CATEGORY_LABELS: CATEGORY_LABELS, DEFAULT_PREFS: DEFAULT_PREFS };
 })();
 
 const __market_mod_3 = (function() {
@@ -6821,6 +7193,12 @@ const PATHS = {
   wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/>',
   folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9Z"/>',
+  puzzle: '<path d="M19.44 12.97c.04-.32.06-.64.06-.97s-.02-.65-.06-.97a2 2 0 0 0-1.94-1.78h-1a1.5 1.5 0 0 1-1.5-1.5v-1a2 2 0 0 0-1.78-1.94c-.32-.04-.64-.06-.97-.06s-.65.02-.97.06A2 2 0 0 0 9.5 6.75v1A1.5 1.5 0 0 1 8 9.25H7a2 2 0 0 0-1.94 1.78c-.04.32-.06.64-.06.97s.02.65.06.97A2 2 0 0 0 7 14.75h1a1.5 1.5 0 0 1 1.5 1.5v1a2 2 0 0 0 1.78 1.94c.32.04.64.06.97.06s.65-.02.97-.06a2 2 0 0 0 1.78-1.94v-1a1.5 1.5 0 0 1 1.5-1.5h1a2 2 0 0 0 1.94-1.78Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
+  moon: '<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>',
 };
 function icon(name, size = 14, extraClass = '') {
   const body = PATHS[name] || PATHS.sparkle;
@@ -6835,6 +7213,9 @@ const BADGE_ICON_MAP = Object.freeze({
   'mcp-remote': 'globe',
   'lifecycle-hooks': 'hook',
   'host-enhancement': 'sparkle',
+  'native-theme': 'palette',
+  'mcp-app': 'puzzle',
+  'scheduled-automation': 'clock',
 });
 function badgeIcon(badgeId, size = 11) {
   return icon(BADGE_ICON_MAP[badgeId] || 'layers', size, 'badge-ico');
@@ -7487,6 +7868,7 @@ const state = {
   activeTab: 'discover', // 'discover' | 'favorites' | 'installed' | 'conflicts' | 'sources'
   search: '',
   category: 'all',
+  themeSubFilter: 'all', // 'all' | 'native-theme' | 'wallpapers' (active under category === 'ui-themes')
   sortBy: 'recommended', // 'recommended' | 'stars' | 'updated' | 'name'
   heroPluginsExpanded: false,
 
@@ -7654,7 +8036,10 @@ const apiErrorMessages = {
   ERR_UNSUPPORTED_ARCHIVE_FORMAT: ['请改用仓库主页、.tar.gz 或 .tgz 链接。', 'Use the repository homepage or a .tar.gz or .tgz archive.'],
   ERR_UNSUPPORTED_GITHUB_URL_PATH: ['请使用仓库主页、插件子目录或发行归档链接。', 'Use the repository homepage, a plugin subdirectory, or a release archive URL.'],
   ERR_GITHUB_REPO_NOT_FOUND: ['仓库不存在或无法访问。私有仓库需要在设置中配置有读取权限的 GitHub Token。', 'Repository not found or inaccessible. For a private repository, configure a GitHub token with read access in Settings.'],
-  ERR_HOST_DISABLED: ['请先在反重力设置中重新启用这个插件。', 'Re-enable this plugin in Antigravity Settings first.'],
+  ERR_HOST_DISABLED: [
+    '该插件在 Antigravity 宿主「Plugins (Customizations) > Installed」中被禁用（或因声明了变量/权限正等待宿主审核），请先在宿主中启用。',
+    'This plugin is disabled or awaiting host review in Antigravity Plugins (Customizations) > Installed. Review and enable it there first.',
+  ],
   ERR_DOWNLOAD_TOO_LARGE: ['下载文件超过了配置的大小上限。', 'The download exceeds the configured size limit.'],
   ERR_NOT_GZIP_ARCHIVE: ['下载内容不是有效的 gzip 归档。请检查下载源。', 'The download is not a valid gzip archive. Check the download source.'],
   ERR_NO_TARBALL_URL: ['目录条目缺少归档下载链接。', 'The catalog entry has no archive download URL.'],
@@ -7732,10 +8117,10 @@ function getScopeDisplay(scope) {
       raw: 'workspace',
       label: t('工作区', 'Workspace'),
       tooltip: t(
-        '工作区插件：安装于当前工作区 .agents/plugins/，仅对当前项目生效',
-        'Workspace plugin: installed in .agents/plugins/ for the current workspace only',
+        '工作区插件：安装于当前工作区 .agents/plugins/，仅对当前项目生效；Antigravity v2.43+ 受限模式（Workspace Trust / Restricted Mode）下工作区插件会被暂停，直到信任该工作区',
+        'Workspace plugin: installed in .agents/plugins/ for the current workspace only. In Antigravity v2.43+ Restricted Mode (Workspace Trust), workspace plugins stay paused until you trust the folder.',
       ),
-      searchTerms: 'workspace 工作区',
+      searchTerms: 'workspace 工作区 trust restricted',
     };
   }
   if (raw === 'builtin') {
@@ -8015,7 +8400,7 @@ function cleanBadgeText(badgeId, capabilities = {}) {
   if (badgeId === 'sidecar-ui') return t('Sidebar 侧边栏', 'Sidebar Panel');
   if (badgeId === 'declarative-only') return t('纯声明式技能', 'Declarative Skill');
   const raw = formatBadgeLabel(badgeId, capabilities, getLocale());
-  return String(raw || badgeId).replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\s]+/u, '').trim();
+  return String(raw || badgeId).replace(/^[\u{1F300}-\u{1FAFF}\u{2300}-\u{23FF}\u{2600}-\u{27BF}\uFE0F\s]+/u, '').trim();
 }
 
 function deriveDiscussionsUrl(repoUrl) {
@@ -8031,9 +8416,10 @@ function resolveCardAccent(pluginOrLocal, catEntry = null) {
   if (cats.length && CATEGORY_ACCENTS[cats[0]]) {
     return CATEGORY_ACCENTS[cats[0]];
   }
-  const badges = catEntry?.capabilities?.badges || pluginOrLocal?.capabilities?.badges || [];
-  if (badges.includes('host-enhancement')) return CATEGORY_ACCENTS['ui-themes'];
-  if (badges.includes('mcp-stdio') || badges.includes('mcp-remote')) return CATEGORY_ACCENTS['mcp-integrations'];
+  const badges = (pluginOrLocal?.capabilities?.badges?.length ? pluginOrLocal.capabilities.badges : null) || catEntry?.capabilities?.badges || [];
+  if (badges.includes('native-theme') || badges.includes('host-enhancement')) return CATEGORY_ACCENTS['ui-themes'];
+  if (badges.includes('scheduled-automation')) return CATEGORY_ACCENTS.automation;
+  if (badges.includes('mcp-stdio') || badges.includes('mcp-remote') || badges.includes('mcp-app')) return CATEGORY_ACCENTS['mcp-integrations'];
   if (badges.includes('sidecar-ui')) return CATEGORY_ACCENTS['developer-tools'];
   if (badges.includes('declarative-only')) return CATEGORY_ACCENTS['skills-workflows'];
   return CATEGORY_ACCENTS.other;
@@ -8084,14 +8470,16 @@ function resolvePluginLocalDirPath(dir, loc = null) {
   return `~/.gemini/config/plugins/${cleanDir}`;
 }
 
-function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation = 'update' } = {}) {
+function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation = 'update', installedDir = '' } = {}) {
   const act = sourceObj?.activation;
   const cap = sourceObj?.capabilities || capabilitiesFallback || {};
   const badges = Array.isArray(cap.badges) ? cap.badges : [];
   const hostKinds = Array.isArray(cap.hostEnhancementKind)
     ? cap.hostEnhancementKind.map((k) => String(k || '').toLowerCase())
     : [];
+  const reviewReasons = Array.isArray(cap.reviewReasons) ? cap.reviewReasons.filter(Boolean) : [];
   const hasAsar = Boolean(act?.requiresPatchScript || hostKinds.includes('app-asar'));
+  const custUri = installedDir ? `customization://${installedDir}` : act?.customizationUri || 'customization://<dir>';
 
   if (act && typeof act === 'object' && act.level) {
     if (!hasAsar || operation === 'uninstall') return act;
@@ -8122,16 +8510,35 @@ function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation
       reasonEn: 'Uses CDP UI enhancement; restart Antigravity with debug port to apply',
     };
   }
+  if (operation !== 'uninstall' && operation !== 'disable' && reviewReasons.length > 0) {
+    return {
+      level: 'needs-review',
+      needsHostReview: true,
+      reviewReasons,
+      customizationUri: custUri,
+      reasonZh: `该插件声明了需宿主确认的配置或权限，Antigravity 将先在 Plugins > Installed（${custUri}）中等待你审核启用`,
+      reasonEn: `This plugin declares setup variables or permissions; Antigravity holds it in Plugins > Installed (${custUri}) until you review and enable it`,
+    };
+  }
   if (
     badges.includes('sidecar-ui') ||
+    badges.includes('scheduled-automation') ||
     badges.includes('mcp-stdio') ||
     badges.includes('mcp-remote') ||
     badges.includes('lifecycle-hooks')
   ) {
     return {
       level: 'reload-pane',
-      reasonZh: '包含 Sidebar 侧边栏、MCP 进程或生命周期钩子，更新后建议重开侧边栏或刷新 MCP 连接',
-      reasonEn: 'Includes Sidebar panel, MCP server, or hooks; reopen Sidebar or refresh MCP',
+      reasonZh: '包含 Sidebar 侧边栏、定时自动化、MCP 进程或生命周期钩子，更新后建议重开侧边栏或刷新 MCP 连接',
+      reasonEn: 'Includes Sidebar panel, scheduled automation, MCP server, or hooks; reopen Sidebar or refresh MCP',
+    };
+  }
+  if (operation !== 'uninstall' && operation !== 'disable' && badges.includes('native-theme')) {
+    return {
+      level: 'instant',
+      applyThemeGuide: true,
+      reasonZh: '原生主题已安装就绪：请在 Plugins > Installed 点击主题卡片上的 Apply（或到 Settings > Appearance > Preset 切换预设）',
+      reasonEn: 'Native theme ready: click Apply on the theme card in Plugins > Installed (or switch under Settings > Appearance > Preset)',
     };
   }
   return {
@@ -8195,6 +8602,15 @@ function maybeTriggerRestartBanner({
               `This plugin modifies ${ASAR_LABEL} or CDP host enhancements; restart Antigravity to apply.`,
             ));
     }
+  } else if (activation?.level === 'needs-review' && op !== 'uninstall' && op !== 'disable') {
+    level = 'needs-review';
+    const custUri = pluginDir ? `customization://${pluginDir}` : activation?.customizationUri || 'customization://<dir>';
+    reason =
+      (getLocale() === 'en' ? activation?.reasonEn : activation?.reasonZh) ||
+      t(
+        `该插件声明了需宿主确认的参数或权限，请在 Antigravity 的 Plugins > Installed（${custUri}）完成审核并启用。`,
+        `This plugin declares parameters or permissions held for host review. Open Plugins > Installed (${custUri}) to review and enable it.`,
+      );
   } else if (reloadRequired || activation?.level === 'reload-pane') {
     level = 'reload-pane';
     reason =
@@ -8626,6 +9042,51 @@ function findSelectedLocal({ dir, scope, path }) {
     x.dir === dir && (!scope || x.scope === scope) && (!path || x.path === path));
 }
 
+function mergeInstalledCapabilities(loc, catEntry) {
+  const localCap = loc?.capabilities && typeof loc.capabilities === 'object' ? loc.capabilities : null;
+  const catCap = catEntry?.capabilities && typeof catEntry.capabilities === 'object' ? catEntry.capabilities : null;
+  const receiptCap =
+    loc?.receipt?.grantedCapabilities && typeof loc.receipt.grantedCapabilities === 'object'
+      ? loc.receipt.grantedCapabilities
+      : null;
+  if (!localCap && !catCap) return receiptCap || { badges: [] };
+  if (!catCap) return localCap;
+  if (!localCap) return catCap;
+
+  const mergeStrList = (a, b) => [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])])];
+  const mergedThemes = [];
+  const seenThemeIds = new Set();
+  for (const list of [localCap.themesPreview, catCap.themesPreview]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const key = String(item.id || item.label || '').trim().toLowerCase();
+      if (!key || seenThemeIds.has(key)) continue;
+      seenThemeIds.add(key);
+      mergedThemes.push(item);
+      if (mergedThemes.length >= 4) break;
+    }
+    if (mergedThemes.length >= 4) break;
+  }
+  const badges = mergeStrList(localCap.badges, catCap.badges);
+  const hostEnhancementKind = mergeStrList(localCap.hostEnhancementKind, catCap.hostEnhancementKind);
+  if (hostEnhancementKind.length > 0 && !badges.includes('host-enhancement')) badges.push('host-enhancement');
+  if (mergedThemes.length > 0 && !badges.includes('native-theme')) badges.push('native-theme');
+
+  return {
+    ...catCap,
+    ...localCap,
+    badges,
+    rulesEstimatedTokens: Math.max(Number(localCap.rulesEstimatedTokens || 0), Number(catCap.rulesEstimatedTokens || 0)),
+    mcpServers: mergeStrList(localCap.mcpServers, catCap.mcpServers),
+    mcpRemoteDomains: mergeStrList(localCap.mcpRemoteDomains, catCap.mcpRemoteDomains),
+    hookEvents: mergeStrList(localCap.hookEvents, catCap.hookEvents),
+    hostEnhancementKind,
+    themesPreview: mergedThemes,
+    reviewReasons: mergeStrList(localCap.reviewReasons, catCap.reviewReasons),
+  };
+}
+
 function buildLocalDetailModel(loc, catEntry) {
   const selection = { dir: loc.dir, scope: loc.scope || 'global', path: loc.path || '' };
   const installStatus = {
@@ -8661,8 +9122,8 @@ function buildLocalDetailModel(loc, catEntry) {
         url: catEntry.repository?.url || loc.repositoryUrl || loc.receipt?.repositoryUrl || '',
         pluginRoot: catEntry.repository?.pluginRoot || loc.receipt?.pluginRoot || '.',
       },
-      capabilities: catEntry.capabilities || loc.capabilities || loc.receipt?.grantedCapabilities || { badges: [] },
-      activation: catEntry.activation || loc.activation,
+      capabilities: mergeInstalledCapabilities(loc, catEntry),
+      activation: loc.activation || catEntry.activation,
       installStatus,
       _track: loc.receipt?.track || catEntry._track || 'verified',
     };
@@ -9386,7 +9847,7 @@ async function triggerInstall(
       const act = resolveActivationInfo(
         res.activation ? { ...plugin, activation: res.activation } : plugin,
         plugin.capabilities || {},
-        { operation: opKind },
+        { operation: opKind, installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, plugin);
       const restartInfo = maybeTriggerRestartBanner({
@@ -9401,13 +9862,19 @@ async function triggerInstall(
         requiresPatchScript: needsPatchScript,
       });
 
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       const noteSuffix = res.compatibilityNotes?.length ? ` (${res.compatibilityNotes[0]})` : '';
       showToast(
         `${t(isUpdate ? '更新已完成' : '安装已完成', isUpdate ? 'Updated' : 'Installed')}: ${res.installedDir} ${formatV(res.version)}${noteSuffix}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       await checkUpdates(false, { silent: true, allowWhileBusy: true });
@@ -10014,7 +10481,7 @@ async function triggerGithubUrlInstall() {
       const act = resolveActivationInfo(
         res.activation ? { ...pluginInfo, activation: res.activation } : pluginInfo,
         pluginInfo.capabilities || {},
-        { operation: opKind },
+        { operation: opKind, installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, pluginInfo);
       const restartInfo = maybeTriggerRestartBanner({
@@ -10029,12 +10496,18 @@ async function triggerGithubUrlInstall() {
         requiresPatchScript: needsPatchScript,
       });
 
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       showToast(
         `${t(isUpdate ? '更新已完成' : '安装已完成', isUpdate ? 'Updated' : 'Installed')}: ${installedDir}${installedVer ? ` ${formatV(installedVer)}` : ''}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       state.activeTab = 'installed';
@@ -10217,7 +10690,7 @@ async function triggerDirectPluginUpdate({
       const act = resolveActivationInfo(
         res.activation ? { ...(catEntry || loc || {}), activation: res.activation } : catEntry || loc || {},
         catEntry?.capabilities || loc?.capabilities || {},
-        { operation: 'update' },
+        { operation: 'update', installedDir },
       );
       const needsPatchScript = hasAppAsarCapability(res, act, catEntry, loc);
       const restartInfo = maybeTriggerRestartBanner({
@@ -10231,12 +10704,18 @@ async function triggerDirectPluginUpdate({
         activation: act,
         requiresPatchScript: needsPatchScript,
       });
+      const themeApplySubtext =
+        !restartInfo && act?.applyThemeGuide
+          ? getLocale() === 'en'
+            ? act.reasonEn
+            : act.reasonZh
+          : '';
       showToast(
         `${t('更新已完成', 'Updated')}: ${installedDir}${res.version ? ` ${formatV(res.version)}` : ''}`,
         {
-          subtext: restartInfo?.reason || '',
+          subtext: restartInfo?.reason || themeApplySubtext,
           tone: 'ok',
-          durationMs: needsPatchScript ? 9000 : restartInfo ? 6500 : 4500,
+          durationMs: needsPatchScript ? 9000 : restartInfo || themeApplySubtext ? 6500 : 4500,
         },
       );
       await checkUpdates(false, { silent: true, allowWhileBusy: true });
@@ -10780,6 +11259,100 @@ async function copyText(text, key, toastMsg = '') {
 // Rendering Helpers (UI Components)
 // ==========================================================================
 
+const SAFE_THEME_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+function sanitizeUiThemeColor(raw, fallback = '') {
+  return typeof raw === 'string' && SAFE_THEME_HEX_RE.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+function getThemesPreviewList(capabilities = {}) {
+  const raw = Array.isArray(capabilities?.themesPreview) ? capabilities.themesPreview : [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || item.label || '').trim();
+    if (!id) continue;
+    const label = String(item.label || item.id || '').trim() || id;
+    const mode = String(item.mode || '').toLowerCase() === 'light' ? 'light' : 'dark';
+    const seeds = item.seeds && typeof item.seeds === 'object' ? item.seeds : {};
+    out.push({
+      id,
+      label,
+      mode,
+      seeds: {
+        background: sanitizeUiThemeColor(seeds.background, mode === 'light' ? '#f8fafc' : '#0f172a'),
+        foreground: sanitizeUiThemeColor(seeds.foreground, mode === 'light' ? '#0f172a' : '#f1f5f9'),
+        primary: sanitizeUiThemeColor(seeds.primary, '#6366f1'),
+        card: sanitizeUiThemeColor(seeds.card, mode === 'light' ? '#ffffff' : '#1e293b'),
+      },
+      hasWallpapers: Boolean(item.hasWallpapers),
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function renderThemeSwatchStripHtml(capabilities = {}, { compact = true } = {}) {
+  const items = getThemesPreviewList(capabilities);
+  if (!items.length) return '';
+
+  if (compact) {
+    return `<div class="theme-swatch-strip" data-agy-theme-preview="1">${items
+      .map((item) => {
+        const modeTitle = item.mode === 'light' ? t('浅色主题', 'Light theme') : t('深色主题', 'Dark theme');
+        const tip = `${item.label} · ${modeTitle}${item.hasWallpapers ? ` · ${t('含壁纸', 'Includes wallpapers')}` : ''}`;
+        return `<span class="theme-swatch-chip" title="${escapeHtml(tip)}">
+          <span class="theme-swatch-mini" style="--sw-bg:${item.seeds.background}">
+            <span class="theme-swatch-dot" style="background:${item.seeds.card}"></span>
+            <span class="theme-swatch-dot" style="background:${item.seeds.primary}"></span>
+            <span class="theme-swatch-dot" style="background:${item.seeds.foreground}"></span>
+          </span>
+          <span class="theme-swatch-label">${escapeHtml(item.label)}</span>
+          <span class="theme-swatch-mode" aria-hidden="true">${icon(item.mode === 'light' ? 'sun' : 'moon', 10)}</span>
+          ${item.hasWallpapers ? `<span class="theme-swatch-wp">${icon('image', 9)}<span>${escapeHtml(t('壁纸', 'Wallpaper'))}</span></span>` : ''}
+        </span>`;
+      })
+      .join('')}</div>`;
+  }
+
+  return `
+    <div class="theme-preview-section" data-agy-theme-preview-detail="1">
+      <div class="theme-preview-section-head">
+        <span style="display:inline-flex;align-items:center;gap:6px">${icon('palette', 13)} ${escapeHtml(t('原生主题色板预览', 'Native Theme Palettes'))} (${items.length})</span>
+        <span class="muted" style="font-size:10.8px;font-weight:500">${escapeHtml(t('安装后在 Plugins > Installed 点击 Apply 应用', 'Click Apply in Plugins > Installed after install'))}</span>
+      </div>
+      <div class="theme-preview-grid">
+        ${items
+          .map((item) => {
+            const modeLabel = item.mode === 'light' ? t('浅色', 'Light') : t('深色', 'Dark');
+            return `
+              <div class="theme-detail-card">
+                <div class="theme-detail-canvas" style="--sw-bg:${item.seeds.background};--sw-card:${item.seeds.card};--sw-fg:${item.seeds.foreground};--sw-primary:${item.seeds.primary}">
+                  <span class="theme-detail-sample-card">${escapeHtml(item.label)}</span>
+                  <span class="theme-detail-accent-pill" aria-hidden="true"></span>
+                </div>
+                <div class="theme-detail-meta">
+                  <span class="theme-detail-name" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</span>
+                  <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0">
+                    ${item.hasWallpapers ? `<span class="theme-swatch-wp">${icon('image', 9)}<span>${escapeHtml(t('壁纸', 'Wallpaper'))}</span></span>` : ''}
+                    <span class="muted" style="display:inline-flex;align-items:center;gap:3px">${icon(item.mode === 'light' ? 'sun' : 'moon', 10)}<span>${escapeHtml(modeLabel)}</span></span>
+                  </span>
+                </div>
+                <div class="theme-detail-dots" aria-label="${escapeHtml(t('色板种子', 'Palette seeds'))}">
+                  <span class="theme-swatch-dot" style="background:${item.seeds.background}" title="background: ${item.seeds.background}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.card}" title="card: ${item.seeds.card}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.primary}" title="primary: ${item.seeds.primary}"></span>
+                  <span class="theme-swatch-dot" style="background:${item.seeds.foreground}" title="foreground: ${item.seeds.foreground}"></span>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderBadgesHtml(capabilities = {}, { maxCount = 0 } = {}) {
   const loc = getLocale();
   const badges = Array.isArray(capabilities?.badges) ? capabilities.badges : [];
@@ -10920,10 +11493,16 @@ function renderToggleSliderHtml({ dir, enabled, canToggle, toggleDisabledReason 
     tooltip = t('当前面板运行中 · 不可在市场面板内停用自身', 'Active panel running — cannot disable self inside pane');
     labelText = t('启用', 'Enabled');
   } else if (reason === 'host-disabled') {
-    tooltip = t('已在 Antigravity 宿主设置中禁用，请通过宿主插件管理启用', 'Disabled by Antigravity host settings');
+    tooltip = t(
+      '已在 Antigravity 宿主「Plugins (Customizations) > Installed」中禁用或正等待宿主审核，请在宿主中启用',
+      'Disabled or awaiting host review in Antigravity Plugins (Customizations) > Installed',
+    );
     labelText = t('宿主已禁用', 'Host Disabled');
   } else if (reason === 'workspace') {
-    tooltip = t('工作区级插件（.agents/plugins）由当前仓库管理', 'Workspace plugin managed by current repository');
+    tooltip = t(
+      '工作区级插件（.agents/plugins）由当前仓库管理；Antigravity v2.43+ 受限模式（Workspace Trust）下暂停运行',
+      'Workspace plugin (.agents/plugins) managed by repository; paused in Antigravity v2.43+ Restricted Mode (Workspace Trust)',
+    );
     labelText = t('工作区', 'Workspace');
   } else if (reason === 'builtin') {
     tooltip = t('Antigravity 内置插件不可停用', 'Built-in Antigravity plugin');
@@ -10966,9 +11545,10 @@ function catalogSearchText(p) {
   const categories = (p.taxonomy?.categories || []).flatMap(id =>
     [id, CATEGORY_LABELS[id]?.zh, CATEGORY_LABELS[id]?.en]);
   const servers = (cap.mcpServers || []).map(server => typeof server === 'string' ? server : server?.name);
+  const themeTerms = (cap.themesPreview || []).flatMap((item) => [item?.id, item?.label, item?.mode, item?.hasWallpapers ? 'wallpaper 壁纸' : '']);
   return [p.displayName, p.canonicalName, p.scopedName, p.id, resolveCatalogDescription(p, 'zh'),
     resolveCatalogDescription(p, 'en'), ...categories, ...(p.taxonomy?.tags || []), ...labels, ...servers,
-    ...(cap.mcpRemoteDomains || [])].filter(Boolean).join(' ').toLowerCase();
+    ...(cap.mcpRemoteDomains || []), ...themeTerms].filter(Boolean).join(' ').toLowerCase();
 }
 
 function pluginRepositoryUrl(plugin) {
@@ -11022,6 +11602,13 @@ function getFilteredPlugins() {
     if (state.category !== 'all') {
       const cats = p.taxonomy?.categories || [];
       if (!cats.includes(state.category)) return false;
+      if (state.category === 'ui-themes' && state.themeSubFilter !== 'all') {
+        const badges = p.capabilities?.badges || [];
+        const previews = getThemesPreviewList(p.capabilities);
+        const isNativeTheme = badges.includes('native-theme') || previews.length > 0;
+        if (state.themeSubFilter === 'native-theme' && !isNativeTheme) return false;
+        if (state.themeSubFilter === 'wallpapers' && !previews.some((tItem) => tItem.hasWallpapers)) return false;
+      }
     }
     if (!q) return true;
     return catalogSearchText(p).includes(q);
@@ -11163,6 +11750,7 @@ function renderRestartBanner() {
   const rn = state.restartBanner;
   if (!rn) return '';
   const isHostRestart = rn.level === 'host-restart';
+  const isNeedsReview = rn.level === 'needs-review';
   const op = rn.operation || 'update';
   const hasPatchTargets = Boolean(rn.requiresPatchScript && op !== 'uninstall');
   const patchTargets = Array.isArray(rn.patchTargets) ? rn.patchTargets : [];
@@ -11181,6 +11769,11 @@ function renderRestartBanner() {
     bannerTitle = isHostRestart
       ? t('插件已停用，请重启反重力', 'Plugin disabled. Restart Antigravity.')
       : t('插件已停用，请关闭对应侧栏或刷新 MCP', 'Plugin disabled. Close its sidebar or refresh MCP.');
+  } else if (isNeedsReview) {
+    bannerTitle = t(
+      '安装已就绪：请在 Plugins (Customizations) > Installed 完成宿主审核并启用',
+      'Installed: review and enable in Plugins (Customizations) > Installed',
+    );
   } else if (op === 'enable' && hasPatchTargets) {
     bannerTitle = t('插件已启用，请按插件说明应用补丁并重启', 'Plugin enabled. Follow its patch instructions and restart.');
   } else if (hasPatchTargets) {
@@ -11208,14 +11801,15 @@ function renderRestartBanner() {
       : t('更新已就绪：建议重开目标侧边栏或刷新 MCP 生效', 'Update applied: reopen Sidebar or refresh MCP');
   }
   return `
-    <div class="restart-notice-banner ${isHostRestart ? 'is-host-restart' : 'is-reload-pane'}" role="status" aria-live="polite" data-agy-restart-banner="1">
+    <div class="restart-notice-banner ${isHostRestart ? 'is-host-restart' : isNeedsReview ? 'is-needs-review' : 'is-reload-pane'}" role="status" aria-live="polite" data-agy-restart-banner="1">
       <div class="restart-notice-main">
-        <div class="restart-notice-icon">${icon(hasPatchTargets ? 'terminal' : isHostRestart ? 'rocket' : 'refresh', 14)}</div>
+        <div class="restart-notice-icon">${icon(hasPatchTargets ? 'terminal' : isNeedsReview ? 'shield' : isHostRestart ? 'rocket' : 'refresh', 14)}</div>
         <div class="restart-notice-copy">
           <div class="restart-notice-title">
             <span>${escapeHtml(bannerTitle)}</span>
             ${rn.plugins.length ? `<span class="restart-notice-tags">${rn.plugins.map((n) => `<span class="restart-plugin-chip">${escapeHtml(n)}</span>`).join('')}</span>` : ''}
           </div>
+          ${isNeedsReview && rn.reasons?.length ? `<div class="muted" style="font-size:11.4px;line-height:1.45">${escapeHtml(rn.reasons[0])}</div>` : ''}
           ${
             hasPatchTargets && patchTargets.length > 0
               ? `<div class="restart-patch-actions">
@@ -11794,6 +12388,8 @@ function renderPluginCard(p, updateById, installedByDir, updateByDir = null) {
 
       <p class="card-desc" data-action="detail" data-id="${escapeHtml(p.id)}">${escapeHtml(desc)}</p>
 
+      ${renderThemeSwatchStripHtml(p.capabilities, { compact: true })}
+
       <div class="badge-row" data-action="detail" data-id="${escapeHtml(p.id)}" data-detail-tab="capabilities">
         ${catTagsHtml}
         ${renderBadgesHtml(p.capabilities, { maxCount: 3 })}
@@ -11848,7 +12444,7 @@ function renderSelfUpdateBanner() {
 }
 
 function getDiscoverFilterKey(prefs = state.serverState?.prefs || {}) {
-  return [state.search, state.category, state.sortBy, Boolean(prefs.enableExperimentalTrack2)].join('\u0001');
+  return [state.search, state.category, state.themeSubFilter, state.sortBy, Boolean(prefs.enableExperimentalTrack2)].join('\u0001');
 }
 
 function renderLoadMoreHtml(shown, total) {
@@ -12119,6 +12715,40 @@ function renderDiscoverView() {
 
     <div class="main-scroll">
       ${renderCatalogWarnings()}
+      ${
+        state.category === 'ui-themes'
+          ? (() => {
+              const allUiThemes = (state.serverState?.catalog?.plugins || []).filter((p) =>
+                (p.taxonomy?.categories || []).includes('ui-themes'),
+              );
+              const nativeThemeCount = allUiThemes.filter(
+                (p) => (p.capabilities?.badges || []).includes('native-theme') || getThemesPreviewList(p.capabilities).length > 0,
+              ).length;
+              const wpThemeCount = allUiThemes.filter((p) =>
+                getThemesPreviewList(p.capabilities).some((tItem) => tItem.hasWallpapers),
+              ).length;
+              return `<div class="theme-filter-strip" data-agy-theme-filter-strip="1">
+                <div class="theme-filter-pills" role="group" aria-label="${escapeHtml(t('原生主题筛选', 'Native theme filters'))}">
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'all' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="all">
+                    <span>${escapeHtml(t('全部美化', 'All Themes & UI'))}</span>
+                    <span class="cat-chip-n">${allUiThemes.length}</span>
+                  </button>
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'native-theme' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="native-theme">
+                    ${icon('palette', 11)}
+                    <span>${escapeHtml(t('原生主题', 'Native Themes'))}</span>
+                    <span class="cat-chip-n">${nativeThemeCount}</span>
+                  </button>
+                  <button type="button" class="theme-filter-pill ${state.themeSubFilter === 'wallpapers' ? 'active' : ''}" data-action="theme-subfilter" data-subfilter="wallpapers">
+                    ${icon('image', 11)}
+                    <span>${escapeHtml(t('含壁纸', 'With Wallpapers'))}</span>
+                    <span class="cat-chip-n">${wpThemeCount}</span>
+                  </button>
+                </div>
+                <span class="theme-filter-tip">${escapeHtml(t('原生主题安装后在 Plugins > Installed 点击 Apply 即可切换，无需 CDP', 'Native themes apply via Plugins > Installed → Apply (zero CDP)'))}</span>
+              </div>`;
+            })()
+          : ''
+      }
       ${state.catalogError ? `<div class="empty-state" role="status">
         <div class="empty-title">${escapeHtml(t('目录加载失败', 'Could not load the catalog'))}</div>
         <div class="empty-sub">${escapeHtml(state.catalogError)}</div>
@@ -12444,7 +13074,7 @@ function renderInstalledCard(loc, updById, updByDir, catById, catByDir) {
   );
   const repoUrl = catEntry?.repository?.url || loc.repositoryUrl || loc.receipt?.repositoryUrl || '';
   const discussUrl = deriveDiscussionsUrl(repoUrl);
-  const badgesObj = catEntry?.capabilities || loc.capabilities || loc.receipt?.grantedCapabilities || { badges: [] };
+  const badgesObj = mergeInstalledCapabilities(loc, catEntry);
   const accent = resolveCardAccent(loc, catEntry);
   const localizedDesc = resolveInstalledDescription(loc, catEntry);
   const isParked = !loc.enabled;
@@ -12570,6 +13200,8 @@ function renderInstalledCard(loc, updById, updByDir, catById, catByDir) {
 
       <p class="card-desc" ${localDetailAttrs(loc)}>${escapeHtml(localizedDesc)}</p>
 
+      ${renderThemeSwatchStripHtml(badgesObj, { compact: true })}
+
       <div class="badge-row" ${localDetailAttrs(loc)} data-detail-tab="capabilities">
         ${badgesObj?.badges?.length ? renderBadgesHtml(badgesObj, { maxCount: 3 }) : ''}
       </div>
@@ -12643,7 +13275,8 @@ function renderInstalledView() {
     if (!q) return true;
     const localizedDesc = resolveInstalledDescription(loc, catEntry);
     const catDescObj = catEntry && typeof catEntry.description === 'object' ? catEntry.description : null;
-    const badges = (catEntry?.capabilities?.badges || loc.capabilities?.badges || loc.receipt?.grantedCapabilities?.badges || []).join(' ');
+    const mergedCap = mergeInstalledCapabilities(loc, catEntry);
+    const badges = (mergedCap.badges || []).join(' ');
     const trackHint = loc.receipt?.track === 'github-url' ? 'github url' : loc.receipt?.track || '';
     const scopeSearchTerms = getScopeDisplay(loc.scope).searchTerms;
     const hay = `${loc.displayName || ''} ${catEntry?.displayName || ''} ${loc.name || ''} ${loc.dir || ''} ${localizedDesc} ${loc.description || ''} ${catDescObj?.zh || ''} ${catDescObj?.en || ''} ${loc.scope || ''} ${scopeSearchTerms} ${trackHint} ${loc.receipt?.pluginRoot || ''} ${badges}`.toLowerCase();
@@ -13451,6 +14084,33 @@ function renderDetailDrawer() {
         : '';
 
     const drawerCatTagsHtml = renderCategoryTagsHtml(p.taxonomy?.categories, { maxCount: 0, clickable: false });
+    const drawerThemesHtml = renderThemeSwatchStripHtml(p.capabilities, { compact: false });
+    const hasNativeThemeBadge = Boolean(
+      (p.capabilities?.badges || []).includes('native-theme') || getThemesPreviewList(p.capabilities).length > 0,
+    );
+    const drawerReviewReasons = Array.isArray(p.capabilities?.reviewReasons) ? p.capabilities.reviewReasons : [];
+    const themeApplyTipHtml = hasNativeThemeBadge
+      ? `<div class="theme-apply-tip-box" data-agy-theme-apply-tip="1">
+          <div class="theme-apply-tip-head">${icon('palette', 13)}<span>${escapeHtml(t('应用原生主题指引', 'Applying Native Themes'))}</span></div>
+          <div>${escapeHtml(
+            t(
+              '安装或更新不会自动覆盖你当前的外观预设。请前往 Antigravity 左侧栏 Plugins (Customizations) > Installed 打开本插件并点击主题卡片上的 Apply（或在 Settings > Appearance > Preset 随时切换或还原 Default）。',
+              'Installing does not auto-switch your active preset. Open Plugins (Customizations) > Installed and click Apply on the theme card (or switch anytime under Settings > Appearance > Preset).',
+            ),
+          )}</div>
+        </div>`
+      : '';
+    const reviewGateTipHtml = drawerReviewReasons.length > 0
+      ? `<div class="review-gate-box" data-agy-review-gate-tip="1">
+          <div class="review-gate-head">${icon('shield', 13)}<span>${escapeHtml(t('Antigravity 宿主审核 / 配置提示', 'Antigravity Host Review & Setup Note'))}</span></div>
+          <div>${escapeHtml(
+            t(
+              `本插件声明了 ${drawerReviewReasons.join(', ')}。安装后 Antigravity 会将其暂留待审核状态，请前往 Plugins (Customizations) > Installed（${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}）填写参数或确认权限后启用。`,
+              `Declares ${drawerReviewReasons.join(', ')}. Antigravity holds it for host setup/review after install — open Plugins (Customizations) > Installed (${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}) to review and enable it.`,
+            ),
+          )}</div>
+        </div>`
+      : '';
     const asarGuideHtml = isAsarPlugin
       ? (() => {
           const patchGuide = buildAsarPatchGuidanceText('install');
@@ -13494,6 +14154,9 @@ function renderDetailDrawer() {
         ${drawerCatTagsHtml}
         ${renderBadgesHtml(p.capabilities)}
       </div>
+      ${drawerThemesHtml}
+      ${themeApplyTipHtml}
+      ${reviewGateTipHtml}
       ${asarGuideHtml}
       ${langTag}
       <div class="md-body">
@@ -13631,6 +14294,18 @@ function renderDetailDrawer() {
         <span class="mono">${escapeHtml((cap.hookEvents || []).join(', ') || '—')}</span>
         <span class="muted">Host Enhance</span>
         <span class="mono">${escapeHtml((cap.hostEnhancementKind || []).join(', ') || '—')}</span>
+        ${
+          Array.isArray(cap.reviewReasons) && cap.reviewReasons.length > 0
+            ? `<span class="muted">${escapeHtml(t('宿主审核项', 'Host Review'))}</span>
+               <span class="mono">${escapeHtml(cap.reviewReasons.join(', '))}</span>`
+            : ''
+        }
+        ${
+          getThemesPreviewList(cap).length > 0
+            ? `<span class="muted">${escapeHtml(t('原生主题', 'Native Themes'))}</span>
+               <span class="mono">${escapeHtml(getThemesPreviewList(cap).map((x) => `${x.label} (${x.mode})`).join(', '))}</span>`
+            : ''
+        }
       </div>
     `;
   } else if (state.detailTab === 'discuss') {
@@ -14050,6 +14725,8 @@ function renderGithubUrlModal() {
         </div>
 
         ${descText ? `<p class="gh-preview-desc">${escapeHtml(descText)}</p>` : ''}
+
+        ${renderThemeSwatchStripHtml(capabilities, { compact: true })}
 
         ${capabilities.badges?.length ? `<div class="badge-row">${renderBadgesHtml(capabilities)}</div>` : ''}
 
@@ -14777,11 +15454,21 @@ function handleActionClick(el, e, root) {
     const nextCategory = el.getAttribute('data-category') || 'all';
     if (nextCategory !== state.category) {
       state.visibleLimit = DISCOVER_PAGE_SIZE;
+      if (nextCategory !== 'ui-themes') {
+        state.themeSubFilter = 'all';
+      }
     }
     state.category = nextCategory;
     if (state.activeTab !== 'discover') {
       state.activeTab = 'discover';
     }
+    render();
+  } else if (action === 'theme-subfilter') {
+    e.stopPropagation();
+    cancelSearchDebounce();
+    const nextSub = el.getAttribute('data-subfilter') || 'all';
+    state.themeSubFilter = ['all', 'native-theme', 'wallpapers'].includes(nextSub) ? nextSub : 'all';
+    state.visibleLimit = DISCOVER_PAGE_SIZE;
     render();
   } else if (action === 'clear-search') {
     cancelSearchDebounce();
@@ -14792,6 +15479,7 @@ function handleActionClick(el, e, root) {
     cancelSearchDebounce();
     state.search = '';
     state.category = 'all';
+    state.themeSubFilter = 'all';
     state.visibleLimit = DISCOVER_PAGE_SIZE;
     render();
   } else if (action === 'load-more') {

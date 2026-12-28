@@ -14,6 +14,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join, resolve } from 'node:path';
 import { BUILTIN_AGENT_NAMES, BUILTIN_SKILL_NAMES, GENERIC_MCP_SERVER_KEYS } from '../preflight/conflicts.mjs';
 import {
+  MAX_THEME_JSON_BYTES,
+  MAX_THEME_RASTER_BYTES,
+  MAX_THEME_SVG_BYTES,
   normalizeRepoUrl,
   resolveInstallPreflight,
   samePluginName,
@@ -22,6 +25,7 @@ import {
   resolveCatalogPluginRoot,
   scanLocalPluginComponents,
   scanLocalPluginInventory,
+  validateThemeSvgSafety,
 } from '../preflight/index.mjs';
 import {
   GITHUB_API_BASE_URL,
@@ -72,19 +76,28 @@ const IGNORED_INSPECT_SCRIPT_DIR_RE = /(?:^|\/)(?:node_modules|\.git|test|tests|
 
 function shouldBufferInspectFile(relPath, byteSize = 0) {
   const norm = String(relPath || '').replace(/\\/g, '/');
-  if (/(?:^|\/)(?:plugin\.json|agy-market\.json|package\.json|mcp_config\.json|hooks\.json|sidecar\.json|sidecars\.json)$/.test(norm)) {
+  if (/(?:^|\/)(?:plugin\.json|agy-market\.json|package\.json|mcp_config\.json|mcp\.json|hooks\.json|sidecar\.json|sidecars\.json)$/.test(norm)) {
     return byteSize <= MAX_INSPECT_TEXT_BYTES;
+  }
+  if (/(?:^|\/)themes\/[^/]+\.json$/i.test(norm)) {
+    return byteSize <= MAX_THEME_JSON_BYTES;
   }
   if (/(?:^|\/)readme(?:\.[^/]+)?\.md$/i.test(norm)) {
     return byteSize <= MAX_INSPECT_TEXT_BYTES;
   }
-  if (/(?:^|\/)(?:skills\/[^/]+\/SKILL\.md|agents\/[^/]+\.md)$/i.test(norm)) {
+  if (/(?:^|\/)SKILL\.md$/i.test(norm) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(norm)) {
+    return byteSize <= MAX_INSPECT_TEXT_BYTES;
+  }
+  if (/(?:^|\/)agents\/(?:[^/]+\.md|[^/]+\/agent\.md)$/i.test(norm)) {
     return byteSize <= MAX_INSPECT_TEXT_BYTES;
   }
   if (/(?:^|\/)rules\/[^/]+\.md$/i.test(norm)) {
     return byteSize <= MAX_RULE_FILE_BYTES;
   }
-  if (/\.(?:mjs|cjs|js|ts|py|ps1|sh|cmd|bat)$/i.test(norm) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(norm)) {
+  if (/\.svg$/i.test(norm) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(norm)) {
+    return byteSize <= MAX_THEME_SVG_BYTES;
+  }
+  if (/\.(?:mjs|cjs|js|ts|py|go|rs|ps1|sh|cmd|bat)$/i.test(norm) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(norm)) {
     return byteSize <= MAX_INSPECT_SCRIPT_BYTES;
   }
   return false;
@@ -404,6 +417,21 @@ export function checkRulesExfiltration(relPath, contentText) {
   }
 }
 
+const ALLOWED_THEME_RASTER_EXT_RE = /\.(?:webp|png|jpe?g)$/i;
+
+function normalizeSafeScopedThemeSrc(rawSrc) {
+  if (typeof rawSrc !== 'string') return null;
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:/.test(trimmed)) return null;
+  const norm = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (!norm || norm.startsWith('/')) return null;
+  const segs = norm.split('/');
+  if (segs.some((s) => !s || s === '.' || s === '..' || /[\x00-\x1f]/.test(s))) return null;
+  return segs.join('/');
+}
+
 function assertLocalStaticSafety(scopedFiles, scopedFileSizes = null) {
   const seen = new Set();
   for (const relPath of scopedFiles.keys()) {
@@ -436,7 +464,82 @@ function assertLocalStaticSafety(scopedFiles, scopedFileSizes = null) {
         );
       }
       checkRulesExfiltration(relPath, text);
-    } else if (/^skills\/[^/]+\/SKILL\.md$/i.test(relPath) || /^agents\/[^/]+\.md$/i.test(relPath)) {
+    } else if (
+      /^themes\/[^/]+\.json$/i.test(relPath)
+    ) {
+      if (actualBytes > MAX_THEME_JSON_BYTES) {
+        throw new Error(
+          `ERR_THEME_SIZE_EXCEEDED: "${relPath}" is ${actualBytes} bytes (Antigravity theme ceiling is ${MAX_THEME_JSON_BYTES} bytes)`,
+        );
+      }
+      if (actualBytes > 0 && buf.length === 0) {
+        throw new Error(
+          `ERR_THEME_SIZE_EXCEEDED: "${relPath}" (${actualBytes} bytes) exceeded theme inspection buffer`,
+        );
+      }
+      let parsedTheme = null;
+      try {
+        parsedTheme = parseJsonc(buf.toString('utf8'));
+      } catch {
+        parsedTheme = null;
+      }
+      if (
+        parsedTheme &&
+        typeof parsedTheme === 'object' &&
+        !Array.isArray(parsedTheme) &&
+        parsedTheme.wallpapers &&
+        typeof parsedTheme.wallpapers === 'object' &&
+        !Array.isArray(parsedTheme.wallpapers)
+      ) {
+        for (const [surface, entry] of Object.entries(parsedTheme.wallpapers)) {
+          if (entry === undefined || entry === null || entry === '') continue;
+          const rawSrc =
+            typeof entry === 'string'
+              ? entry
+              : typeof entry === 'object' && !Array.isArray(entry)
+                ? entry.src
+                : undefined;
+          if (rawSrc === undefined || rawSrc === null || rawSrc === '') continue;
+          const normSrc = normalizeSafeScopedThemeSrc(rawSrc);
+          if (!normSrc) {
+            throw new Error(
+              `ERR_THEME_WALLPAPER_UNSAFE: "${relPath}" wallpapers.${surface} "${rawSrc}" must be a relative path inside the plugin directory`,
+            );
+          }
+          const isSvg = /\.svg$/i.test(normSrc);
+          const isRaster = ALLOWED_THEME_RASTER_EXT_RE.test(normSrc);
+          if (!isSvg && !isRaster) {
+            throw new Error(
+              `ERR_THEME_WALLPAPER_UNSAFE: "${relPath}" wallpapers.${surface} "${normSrc}" uses unsupported image format (allowed: .svg, .webp, .png, .jpg, .jpeg)`,
+            );
+          }
+          const assetBuf = scopedFiles.get(normSrc) || null;
+          const assetSize = scopedFileSizes?.get(normSrc) ?? assetBuf?.length ?? -1;
+          if (isSvg) {
+            if (assetSize > MAX_THEME_SVG_BYTES) {
+              throw new Error(
+                `ERR_THEME_WALLPAPER_SIZE: SVG wallpaper "${normSrc}" is ${assetSize} bytes (limit is ${MAX_THEME_SVG_BYTES} bytes)`,
+              );
+            }
+            if (assetBuf && assetBuf.length > 0) {
+              const svgCheck = validateThemeSvgSafety(assetBuf.toString('utf8'));
+              if (!svgCheck.ok) {
+                throw new Error(
+                  `ERR_THEME_WALLPAPER_UNSAFE_SVG: SVG wallpaper "${normSrc}" blocked (${svgCheck.reason})`,
+                );
+              }
+            }
+          } else if (assetSize > MAX_THEME_RASTER_BYTES) {
+            throw new Error(
+              `ERR_THEME_WALLPAPER_SIZE: Raster wallpaper "${normSrc}" is ${assetSize} bytes (limit is ${MAX_THEME_RASTER_BYTES} bytes)`,
+            );
+          }
+        }
+      }
+    } else if (
+      (/(?:^|\/)SKILL\.md$/i.test(relPath) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(relPath)) ||
+      /^agents\/(?:[^/]+\.md|[^/]+\/agent\.md)$/i.test(relPath)
+    ) {
       if (actualBytes > 0 && buf.length === 0) {
         throw new Error(
           `ERR_INVISIBLE_PROMPT_INJECTION: "${relPath}" (${actualBytes} bytes) exceeded text inspection buffer ceiling (${MAX_INSPECT_TEXT_BYTES} bytes)`,
@@ -613,6 +716,58 @@ function classifySecurityError(err, repoUrl) {
       reasonEn: `Blocked oversized rules/*.md exceeding ${MAX_RULE_FILE_BYTES} bytes (${raw}).`,
       hintsZh: ['请提醒插件作者拆分过大的常驻规则文件，控制在 24,000 字节以内。'],
       hintsEn: ['Each rules/*.md file must stay within the 24,000-byte ceiling.'],
+      fileOverview: [],
+      repoUrl,
+    };
+  }
+  if (raw.includes('ERR_THEME_SIZE_EXCEEDED')) {
+    return {
+      ok: false,
+      status: 'SECURITY_BLOCKED',
+      reasonCode: 'ERR_THEME_SIZE_EXCEEDED',
+      reasonZh: `检测到 themes/*.json 单文件超过 ${MAX_THEME_JSON_BYTES} 字节（64 KiB）官方上限，已拦截安装。`,
+      reasonEn: `Blocked oversized themes/*.json exceeding ${MAX_THEME_JSON_BYTES} bytes (64 KiB) (${raw}).`,
+      hintsZh: ['Antigravity 要求单个主题 JSONC 文件不超过 64 KiB。'],
+      hintsEn: ['Antigravity requires each themes/*.json file to be at most 64 KiB.'],
+      fileOverview: [],
+      repoUrl,
+    };
+  }
+  if (raw.includes('ERR_THEME_WALLPAPER_UNSAFE_SVG')) {
+    return {
+      ok: false,
+      status: 'SECURITY_BLOCKED',
+      reasonCode: 'ERR_THEME_WALLPAPER_UNSAFE_SVG',
+      reasonZh: '检测到主题 SVG 壁纸包含禁止的脚本、事件处理器、DTD/XXE 或外部资源引用，已拦截安装。',
+      reasonEn: `Blocked theme SVG wallpaper containing unsafe script/XXE/external constructs (${raw}).`,
+      hintsZh: ['主题 SVG 壁纸禁止包含 <script>、<!DOCTYPE>/<!ENTITY>、内联 on* 事件或外部链接。'],
+      hintsEn: ['Theme SVG wallpapers must not contain <script>, DTD/ENTITY declarations, inline event handlers, or external URLs.'],
+      fileOverview: [],
+      repoUrl,
+    };
+  }
+  if (raw.includes('ERR_THEME_WALLPAPER_UNSAFE')) {
+    return {
+      ok: false,
+      status: 'SECURITY_BLOCKED',
+      reasonCode: 'ERR_THEME_WALLPAPER_UNSAFE',
+      reasonZh: '检测到主题壁纸路径非法（包含外部链接、路径穿越 `..`、绝对路径或不支持的 .gif 格式），已拦截安装。',
+      reasonEn: `Blocked invalid or unsafe theme wallpaper reference (${raw}).`,
+      hintsZh: ['主题壁纸仅允许插件目录内相对路径，格式仅支持 .svg、.webp、.png、.jpg、.jpeg（不支持 .gif 或外部 URL）。'],
+      hintsEn: ['Theme wallpapers must use relative paths inside the plugin root in .svg, .webp, .png, .jpg, or .jpeg format (.gif and URLs are not supported).'],
+      fileOverview: [],
+      repoUrl,
+    };
+  }
+  if (raw.includes('ERR_THEME_WALLPAPER_SIZE')) {
+    return {
+      ok: false,
+      status: 'SECURITY_BLOCKED',
+      reasonCode: 'ERR_THEME_WALLPAPER_SIZE',
+      reasonZh: '检测到主题壁纸体积超出官方限制（SVG <= 512 KiB，位图 <= 4 MiB），已拦截安装。',
+      reasonEn: `Blocked oversized theme wallpaper exceeding Antigravity limits (${raw}).`,
+      hintsZh: ['请压缩主题壁纸文件：SVG 不超过 512 KiB，WebP/PNG/JPEG 不超过 4 MiB。'],
+      hintsEn: ['Keep SVG wallpapers <= 512 KiB and WebP/PNG/JPEG wallpapers <= 4 MiB.'],
       fileOverview: [],
       repoUrl,
     };
@@ -1619,17 +1774,19 @@ function summarizeCandidateComponents(scopedFiles) {
   let hasSidecar = false;
   let hasMcp = false;
   let hasHooks = false;
+  let hasThemes = false;
 
   for (const rel of scopedFiles.keys()) {
-    if (/^skills\/[^/]+\/SKILL\.md$/i.test(rel)) hasSkills = true;
-    else if (/^agents\/[^/]+\.md$/i.test(rel)) hasAgents = true;
+    if (/(?:^|\/)SKILL\.md$/i.test(rel) && !IGNORED_INSPECT_SCRIPT_DIR_RE.test(rel)) hasSkills = true;
+    else if (/^agents\/(?:[^/]+\.md|[^/]+\/agent\.md)$/i.test(rel)) hasAgents = true;
     else if (/^rules\/[^/]+\.md$/i.test(rel)) hasRules = true;
     else if (/^sidecars\/[^/]+\/sidecar\.json$/.test(rel) || rel === 'sidecars.json') hasSidecar = true;
-    else if (rel === 'mcp_config.json') hasMcp = true;
+    else if (rel === 'mcp_config.json' || rel === 'mcp.json' || rel === 'com.google.antigravity/mcp_config.json') hasMcp = true;
     else if (rel === 'hooks.json') hasHooks = true;
+    else if (/^themes\/[^/]+\.json$/i.test(rel)) hasThemes = true;
   }
 
-  return { hasSkills, hasAgents, hasRules, hasSidecar, hasMcp, hasHooks };
+  return { hasSkills, hasAgents, hasRules, hasSidecar, hasMcp, hasHooks, hasThemes };
 }
 
 /**
@@ -1662,8 +1819,8 @@ function discoverPluginManifests(filesMap) {
 
     const normRoot = normalizePluginRoot(pluginRoot);
     const existing = byRoot.get(normRoot);
-    // Prefer direct `plugin.json` over `.antigravity-plugin/plugin.json` if both exist at the same root
-    if (existing && !existing.isDotManifest && isDotManifest) continue;
+    // Per official build-plugins.md, `.antigravity-plugin/plugin.json` takes precedence over root `plugin.json`
+    if (existing && existing.isDotManifest && !isDotManifest) continue;
 
     let parsedManifest = null;
     try {
@@ -1708,8 +1865,10 @@ function buildNotPluginRepoDiagnostic(filesMap, repoUrl) {
     if (
       /^skills\/[^/]+\/SKILL\.md$/i.test(rel) ||
       /^rules\/[^/]+\.md$/i.test(rel) ||
-      /^agents\/[^/]+\.md$/i.test(rel) ||
+      /^agents\/(?:[^/]+\.md|[^/]+\/agent\.md)$/i.test(rel) ||
+      /^themes\/[^/]+\.json$/i.test(rel) ||
       rel === 'mcp_config.json' ||
+      rel === 'mcp.json' ||
       rel === 'hooks.json'
     ) {
       hasPartialComponents = true;
@@ -1946,10 +2105,16 @@ function writePreviewFilesToDisk(previewDir, scopedFiles, selectedCandidate, cle
     writeFileSync(outPath, buf);
   }
 
-  // Ensure root `plugin.json` exists in preview dir when layout is `.antigravity-plugin/plugin.json`
+  // Ensure authoritative manifest exists at `.antigravity-plugin/plugin.json` (when dot layout) and root `plugin.json`
+  const serializedClean = `${JSON.stringify(cleanManifest, null, 2)}\n`;
+  if (selectedCandidate.isDotManifest) {
+    const dotManifestPath = join(absPreview, '.antigravity-plugin', 'plugin.json');
+    mkdirSync(dirname(dotManifestPath), { recursive: true });
+    writeFileSync(dotManifestPath, serializedClean, 'utf8');
+  }
   const rootManifestPath = join(absPreview, 'plugin.json');
   if (selectedCandidate.isDotManifest || !existsSync(rootManifestPath)) {
-    writeFileSync(rootManifestPath, `${JSON.stringify(cleanManifest, null, 2)}\n`, 'utf8');
+    writeFileSync(rootManifestPath, serializedClean, 'utf8');
   }
 }
 
@@ -2397,7 +2562,9 @@ export async function inspectGithubPluginUrl({
     const previewFiles = filterFilesMapByTopLevelStrip(scopedFiles, stagedStripEntries);
     const previewFileSizes = filterFilesMapByTopLevelStrip(scopedFileSizes, stagedStripEntries);
     writePreviewFilesToDisk(previewDir, previewFiles, selectedCandidate, cleanManifest, previewFileSizes);
-    components = scanLocalPluginComponents(previewDir, canonicalName, cleanManifest.name, null);
+    components = scanLocalPluginComponents(previewDir, canonicalName, cleanManifest.name, null, cleanManifest, {
+      fileSizes: previewFileSizes,
+    });
   } finally {
     safeRemoveDirBestEffort(previewDir);
   }

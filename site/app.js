@@ -9,7 +9,58 @@
     'mcp-remote': '🌐 远程 MCP 服务',
     'lifecycle-hooks': '🔶 生命周期钩子',
     'host-enhancement': '💡 宿主界面增强',
+    'native-theme': '🎨 原生主题',
+    'mcp-app': '🧩 MCP 应用界面',
+    'scheduled-automation': '⏰ 定时自动化',
   };
+
+  const BADGE_TONES = {
+    'declarative-only': 'green',
+    'global-rules': 'blue',
+    'sidecar-ui': 'purple',
+    'mcp-stdio': 'amber',
+    'mcp-remote': 'cyan',
+    'lifecycle-hooks': 'orange',
+    'host-enhancement': 'subtle',
+    'native-theme': 'pink',
+    'mcp-app': 'indigo',
+    'scheduled-automation': 'teal',
+  };
+
+  const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+  function safeHex(val) {
+    return typeof val === 'string' && HEX_COLOR_RE.test(val.trim()) ? val.trim() : '';
+  }
+
+  function renderThemePreviewStrip(themesPreview) {
+    if (!Array.isArray(themesPreview) || themesPreview.length === 0) return '';
+    const items = themesPreview
+      .filter((t) => t && typeof t === 'object' && (t.id || t.label))
+      .slice(0, 4);
+    if (!items.length) return '';
+    return `<div class="theme-swatch-strip">${items
+      .map((item) => {
+        const seeds = item.seeds && typeof item.seeds === 'object' ? item.seeds : {};
+        const bg = safeHex(seeds.background) || (item.mode === 'light' ? '#f8fafc' : '#0f172a');
+        const card = safeHex(seeds.card) || bg;
+        const primary = safeHex(seeds.primary) || '#6366f1';
+        const fg = safeHex(seeds.foreground) || (item.mode === 'light' ? '#0f172a' : '#f1f5f9');
+        const modeIcon = item.mode === 'light' ? '☀' : '☾';
+        const label = String(item.label || item.id || '').trim();
+        return `<span class="theme-swatch-chip" title="${escapeHtml(`${label} (${item.mode === 'light' ? 'Light' : 'Dark'})`)}">
+          <span class="theme-swatch-mini" style="background:${bg}">
+            <span class="theme-swatch-dot" style="background:${card}"></span>
+            <span class="theme-swatch-dot" style="background:${primary}"></span>
+            <span class="theme-swatch-dot" style="background:${fg}"></span>
+          </span>
+          <span class="theme-swatch-label">${escapeHtml(label)}</span>
+          <span class="theme-swatch-mode" aria-hidden="true">${modeIcon}</span>
+          ${item.hasWallpapers ? '<span class="theme-swatch-wp">壁纸</span>' : ''}
+        </span>`;
+      })
+      .join('')}</div>`;
+  }
 
   const CATEGORY_LABELS = {
     'monitoring-quota': '状态与用量监控',
@@ -166,7 +217,10 @@
       const catTerms = (p.taxonomy?.categories || [])
         .map((c) => `${c} ${CATEGORY_LABELS[c] || ''}`)
         .join(' ');
-      return `${p.displayName || ''} ${p.canonicalName || ''} ${desc} ${catTerms} ${(p.taxonomy?.tags || []).join(' ')} ${(p.capabilities?.badges || []).join(' ')}`.toLowerCase().includes(q);
+      const themeTerms = (p.capabilities?.themesPreview || [])
+        .map((t) => `${t?.label || ''} ${t?.id || ''}`)
+        .join(' ');
+      return `${p.displayName || ''} ${p.canonicalName || ''} ${desc} ${catTerms} ${themeTerms} ${(p.taxonomy?.tags || []).join(' ')} ${(p.capabilities?.badges || []).join(' ')}`.toLowerCase().includes(q);
     });
     const list = sortPluginsList(filtered, sortBy);
 
@@ -182,8 +236,9 @@
       .map((p) => {
         const desc = p.description && typeof p.description === 'object' ? p.description.zh || p.description.en || '' : String(p.description || '');
         const badges = (p.capabilities?.badges || [])
-          .map((b) => `<span class="badge">${escapeHtml(BADGE_LABELS[b] || b)}</span>`)
+          .map((b) => `<span class="badge tone-${escapeHtml(BADGE_TONES[b] || 'subtle')}">${escapeHtml(BADGE_LABELS[b] || b)}</span>`)
           .join('');
+        const themePreviewHtml = renderThemePreviewStrip(p.capabilities?.themesPreview);
         const primaryCat = (p.taxonomy?.categories || [])[0] || '';
         const [a1, a2] = CATEGORY_ACCENTS[primaryCat] || ['#6366f1', '#06b6d4'];
         const title = p.displayName || p.canonicalName || p.id;
@@ -200,6 +255,7 @@
               <span class="card-ver">v${escapeHtml(p.version)} · ★ ${Number(p.repository?.stars || 0)}</span>
             </div>
             <p class="card-desc">${escapeHtml(desc)}</p>
+            ${themePreviewHtml}
             <div class="badges">${badges}</div>
             <div class="card-dock">
               <span class="dock-slug">${escapeHtml(p.forceScopedInstall ? p.scopedName : p.canonicalName)}</span>

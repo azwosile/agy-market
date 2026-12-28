@@ -8,7 +8,7 @@ export const SUBMIT_PLUGIN_GUIDE_URL =
 export const NOMINATE_PLUGIN_ISSUE_BASE_URL =
   'https://github.com/azwosile/agy-market-catalog/issues/new';
 export const PLUGIN_DISPLAY_NAME = 'AGY Market · 反重力插件市场';
-export const PLUGIN_VERSION = '2.2.2';
+export const PLUGIN_VERSION = '2.3.0';
 export const SIDECAR_ID = 'market_pane';
 export const SIDECAR_URI = 'sidecar://agy-market/market_pane/';
 export const CUSTOMIZATION_URI = 'customization://agy-market';
@@ -57,9 +57,18 @@ export const PRIVILEGE_ESCALATION_BADGES = new Set([
   'mcp-stdio',
   'mcp-remote',
   'sidecar-ui',
+  'scheduled-automation',
   'host-enhancement',
   'global-rules',
 ]);
+
+export const VALID_REVIEW_REASONS = Object.freeze([
+  'mcp-variables',
+  'sidecar-permissions',
+  'sidecar-arguments',
+]);
+
+export const REVIEW_REASON_SET = new Set(VALID_REVIEW_REASONS);
 
 export const CAPABILITY_BADGE_SPECS = Object.freeze({
   'declarative-only': {
@@ -124,6 +133,33 @@ export const CAPABILITY_BADGE_SPECS = Object.freeze({
     en: '💡 Host UI Enhancement',
     descZh: '使用本地 CDP 调试桥或工作台界面增强机制（如毛玻璃主题、挂件），社区完全允许，温和提示。',
     descEn: 'Uses local CDP bridge or workbench UI enhancements (e.g. glass skins, companion widgets). Fully permitted.',
+  },
+  'native-theme': {
+    id: 'native-theme',
+    tone: 'pink',
+    icon: '🎨',
+    zh: '🎨 原生主题',
+    en: 'Native Theme',
+    descZh: '通过 themes/*.json 提供 Antigravity 原生调色板、语法高亮与可选壁纸，免 CDP 零侵入，安装后在 Plugins > Installed 点击 Apply 即可应用。',
+    descEn: 'Provides native Antigravity palettes, syntax highlighting, and optional wallpapers via themes/*.json. Click Apply in Plugins > Installed to activate.',
+  },
+  'mcp-app': {
+    id: 'mcp-app',
+    tone: 'indigo',
+    icon: '🧩',
+    zh: '🧩 MCP 应用界面',
+    en: 'MCP App UI',
+    descZh: '为 MCP 工具提供内联卡片、侧边栏、全页或自定义文件查看器等交互式 HTML 应用界面。',
+    descEn: 'Provides interactive HTML app interfaces (inline, side panel, full-page, or custom file viewer) for MCP tools.',
+  },
+  'scheduled-automation': {
+    id: 'scheduled-automation',
+    tone: 'teal',
+    icon: '⏰',
+    zh: '⏰ 定时自动化',
+    en: 'Scheduled Automation',
+    descZh: '包含基于 builtin: "schedule" 的定时后台任务，按 Cron 计划自动执行命令或代理会话。',
+    descEn: 'Runs scheduled background tasks via builtin: "schedule" on a cron cadence.',
   },
 });
 

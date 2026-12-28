@@ -1439,7 +1439,7 @@ test('Wave 4 UI Polish: batch update results manual + 8s auto-close, narrow card
   );
   assert.match(
     zhInstalledHtml,
-    /<span class="meta-scope" title="工作区插件：安装于当前工作区 \.agents\/plugins\/，仅对当前项目生效">工作区<\/span>/,
+    /<span class="meta-scope" title="工作区插件：安装于当前工作区 \.agents\/plugins\/，仅对当前项目生效；Antigravity v2\.43\+ 受限模式（Workspace Trust \/ Restricted Mode）下工作区插件会被暂停，直到信任该工作区">工作区<\/span>/,
   );
   assert.match(
     zhInstalledHtml,
@@ -1471,7 +1471,7 @@ test('Wave 4 UI Polish: batch update results manual + 8s auto-close, narrow card
   );
   assert.match(
     enInstalledHtml,
-    /<span class="meta-scope" title="Workspace plugin: installed in \.agents\/plugins\/ for the current workspace only">Workspace<\/span>/,
+    /<span class="meta-scope" title="Workspace plugin: installed in \.agents\/plugins\/ for the current workspace only\. In Antigravity v2\.43\+ Restricted Mode \(Workspace Trust\), workspace plugins stay paused until you trust the folder\.">Workspace<\/span>/,
   );
   assert.match(
     enInstalledHtml,

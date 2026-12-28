@@ -440,8 +440,8 @@ async function probeRawPluginManifest({
   const normRoot = normalizePluginRoot(pluginRoot);
   const candidates =
     normRoot !== '.'
-      ? [`${normRoot}/plugin.json`, `${normRoot}/.antigravity-plugin/plugin.json`]
-      : ['plugin.json', '.antigravity-plugin/plugin.json'];
+      ? [`${normRoot}/.antigravity-plugin/plugin.json`, `${normRoot}/plugin.json`]
+      : ['.antigravity-plugin/plugin.json', 'plugin.json'];
 
   let saw404 = false;
   let sawError = false;
