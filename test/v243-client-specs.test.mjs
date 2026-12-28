@@ -651,7 +651,7 @@ test('v2.43 Agent Plugins 1.0/1.1, new component layouts, MCP Apps, review trigg
     assert.ok(portableComp.capabilities.badges.includes('mcp-app'));
     assert.ok(portableComp.capabilities.badges.includes('lifecycle-hooks'));
     assert.deepEqual(portableComp.capabilities.hookEvents, ['PreToolUse', 'UserPromptSubmit']);
-    assert.deepEqual(portableComp.capabilities.reviewReasons, ['mcp-variables']);
+    assert.deepEqual(portableComp.capabilities.reviewReasons, ['local-hooks', 'mcp-variables']);
 
     const reviewAct = classifyActivationRequirement(portableComp.capabilities, { installedDir: 'acme-portable' });
     assert.equal(reviewAct.level, 'needs-review');
@@ -941,5 +941,6 @@ test('v2.43 Installed card and local Detail Drawer preserve richer local themesP
   assert.match(drawerHtml, /Midnight Bamboo/);
   assert.match(drawerHtml, /data-agy-theme-apply-tip="1"/);
   assert.match(drawerHtml, /data-agy-review-gate-tip="1"/);
-  assert.match(drawerHtml, /mcp-variables/);
+  assert.match(drawerHtml, /MCP 配置\/凭证变量/);
+  assert.doesNotMatch(drawerHtml, /mcp-variables/);
 });

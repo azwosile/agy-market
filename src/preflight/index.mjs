@@ -1153,6 +1153,9 @@ export function scanLocalPluginComponents(fullDir, dirName, manifestName, receip
     } catch {
       /* ignore */
     }
+    if (hookEvents.size > 0) {
+      reviewReasons.add('local-hooks');
+    }
   }
 
   // 7. Native Themes (`themes/*.json`)

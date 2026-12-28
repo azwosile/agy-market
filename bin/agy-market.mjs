@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-Line Bootstrap CLI (`npx agy-market`), GitHub URL Installer (`add`) & Local Diagnostics (`bin/agy-market.mjs`).
+// One-Line Bootstrap CLI (`npx --yes github:azwosile/agy-market`), GitHub URL Installer (`add`) & Local Diagnostics (`bin/agy-market.mjs`).
 
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -22,18 +22,20 @@ import { defaultProxyFetch } from '../src/shared/proxy-fetch.mjs';
 import { loadPrefsFromDisk, parseJsonc } from '../src/shared/schemas.mjs';
 import { redactSecret } from '../src/updates/index.mjs';
 
+const CLI_COMMAND = 'npx --yes github:azwosile/agy-market';
+
 function printHelp() {
   console.log(`${PLUGIN_DISPLAY_NAME} v${PLUGIN_VERSION}
 
 Usage:
-  npx agy-market [install] [--dest <plugins-dir>]   Install or update AGY Market into Antigravity
-  npx agy-market add <github-url> [--subpath <dir>] [--isolate|--replace] [--yes] [--dest <plugins-dir>] [--mirror <prefix>] [--token <pat>] [--json]
+  ${CLI_COMMAND} [install] [--dest <plugins-dir>]   Install or update AGY Market into Antigravity
+  ${CLI_COMMAND} add <github-url> [--subpath <dir>] [--isolate|--replace] [--yes] [--dest <plugins-dir>] [--mirror <prefix>] [--token <pat>] [--json]
                                                     Inspect and install a plugin directly from a GitHub URL
-  npx agy-market uninstall <dir> [--yes] [--dest <plugins-dir>] [--json]
+  ${CLI_COMMAND} uninstall <dir> [--yes] [--dest <plugins-dir>] [--json]
                                                     Uninstall a globally installed plugin safely (alias: remove)
-  npx agy-market status [--json]                    List installed plugins & AGY Market status
-  npx agy-market doctor                             Verify installation health & sweep retired binaries
-  npx agy-market --help                             Show this help message
+  ${CLI_COMMAND} status [--json]                    List installed plugins & AGY Market status
+  ${CLI_COMMAND} doctor                             Verify installation health & sweep retired binaries
+  ${CLI_COMMAND} --help                             Show this help message
 `);
 }
 
@@ -97,7 +99,7 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
   if (sub === 'add') {
     const rawUrl = findFirstPositionalAfterSubcommand(args);
     if (!rawUrl) {
-      const msg = 'Usage: npx agy-market add <github-url> [--subpath <dir>] [--isolate|--replace] [--yes] [--dest <plugins-dir>] [--mirror <prefix>] [--token <pat>] [--json]';
+      const msg = `Usage: ${CLI_COMMAND} add <github-url> [--subpath <dir>] [--isolate|--replace] [--yes] [--dest <plugins-dir>] [--mirror <prefix>] [--token <pat>] [--json]`;
       return fail('INVALID_USAGE', msg);
     }
 
@@ -150,7 +152,7 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
           console.log(`! Multiple plugins found in ${inspectRes.repoUrl}. Specify --subpath:`);
           for (const c of inspectRes.candidates || []) {
             console.log(`  - ${c.pluginRoot}  (${c.displayName} v${c.version})`);
-            console.log(`      npx agy-market add ${rawUrl} --subpath ${c.pluginRoot}`);
+            console.log(`      ${CLI_COMMAND} add ${rawUrl} --subpath ${c.pluginRoot}`);
           }
         }
         return { code: 2, result: inspectRes };
@@ -169,6 +171,10 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
           }
         }
         return { code: 1, result: inspectRes };
+      }
+
+      if (!asJson && inspectRes.preflight?.officialSlugCollision && !useIsolate) {
+        console.warn(`! Warning: ${inspectRes.preflight.officialSlugCollision.messageEn}`);
       }
 
       const rawInstall = await installGithubPlugin({
@@ -264,7 +270,7 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
   if (sub === 'uninstall' || sub === 'remove') {
     const targetDir = findFirstPositionalAfterSubcommand(args);
     if (!targetDir) {
-      const msg = 'Usage: npx agy-market uninstall <dir> [--yes] [--dest <plugins-dir>] [--json]';
+      const msg = `Usage: ${CLI_COMMAND} uninstall <dir> [--yes] [--dest <plugins-dir>] [--json]`;
       return fail('INVALID_USAGE', msg);
     }
 
@@ -293,7 +299,7 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
         console.log(JSON.stringify(payload, null, 2));
       } else {
         console.log(`! About to permanently uninstall plugin "${targetDir}".`);
-        console.log(`  Re-run with --yes to confirm: npx agy-market uninstall ${targetDir} --yes`);
+        console.log(`  Re-run with --yes to confirm: ${CLI_COMMAND} uninstall ${targetDir} --yes`);
       }
       return { code: 2, result: payload };
     }
@@ -431,7 +437,7 @@ export async function runCli(argv = process.argv.slice(2), runtimeOpts = {}) {
     return { code: allOk ? 0 : 1, result: report };
   }
 
-  const error = `Unknown subcommand "${sub}". Run "npx agy-market --help".`;
+  const error = `Unknown subcommand "${sub}". Run "${CLI_COMMAND} --help".`;
   if (asJson) console.log(JSON.stringify({ ok: false, error }));
   else console.error(error);
   return { code: 1, error };

@@ -6,11 +6,13 @@
 //   3. `mcp-collision` (critical/warning): duplicate `<plugin>_<server>`, user `mcp_config.json` collision, generic bare key
 //   4. `skill-shadowing` & `agent-shadowing` (warning): overlapping skills/subagents across plugins, user globals & builtins
 //   5. `host-enhancement-overlap` (warning/info): >=2 active plugins simultaneously using app-asar or CDP enhancements
+//   6. `official-slug-collision` (warning): active third-party plugin collides with Antigravity official Marketplace reserved slug
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { PLUGIN_ID, toScopedPluginName } from '../shared/constants.mjs';
+import { OFFICIAL_MARKETPLACE_REPO_OWNERS, OFFICIAL_MARKETPLACE_SLUGS } from '../shared/official-slugs.mjs';
 import { fileUriToLocalPath, resolveAntigravityConfigDir } from '../shared/paths.mjs';
 import {
   findManagedSuccessor,
@@ -69,6 +71,23 @@ export const GENERIC_MCP_SERVER_KEYS = new Set([
   'server',
   'mcp',
 ]);
+
+export { OFFICIAL_MARKETPLACE_SLUGS };
+
+function isOfficialMarketplacePlugin(plugin) {
+  if (!plugin || typeof plugin !== 'object') return false;
+  if (plugin.scope === 'builtin' || plugin.scope === 'official' || plugin.scope === 'marketplace') {
+    return true;
+  }
+  const repoUrl = String(plugin.repositoryUrl || '').trim();
+  if (repoUrl) {
+    const m = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/i.exec(normalizeRepoUrl(repoUrl));
+    if (m && OFFICIAL_MARKETPLACE_REPO_OWNERS.has(m[1].toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const SCOPE_PRECEDENCE = Object.freeze({
   'workspace-standalone': 5,
@@ -251,6 +270,7 @@ export function scanLocalConflicts({
   catalogPlugins = [],
   builtinSkills = BUILTIN_SKILL_NAMES,
   builtinAgents = BUILTIN_AGENT_NAMES,
+  officialMarketplaceSlugs = OFFICIAL_MARKETPLACE_SLUGS,
 } = {}) {
   const explicitConfigDirPassed = Boolean(configDir || inventory?.configDir);
   const resolvedConfigDir = configDir || inventory?.configDir || resolveAntigravityConfigDir();
@@ -706,6 +726,63 @@ export function scanLocalConflicts({
       })),
       paths: cdpPlugins.map((p) => p.path),
       fixAction: null,
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // Layer 6: `official-slug-collision` (warning)
+  // ------------------------------------------------------------------------
+  const officialSlugs =
+    officialMarketplaceSlugs instanceof Set ? officialMarketplaceSlugs : OFFICIAL_MARKETPLACE_SLUGS;
+  for (const p of activePlugins) {
+    if (isOfficialMarketplacePlugin(p)) continue;
+    const nameLower = String(p.name || '').trim().toLowerCase();
+    const dirLower = String(p.dir || '').trim().toLowerCase();
+    const matchedSlug = officialSlugs.has(nameLower)
+      ? nameLower
+      : officialSlugs.has(dirLower)
+        ? dirLower
+        : '';
+    if (!matchedSlug) continue;
+
+    const canIsolate = p.scope === 'global' && p.dir !== PLUGIN_ID;
+    const suggestedDir = canIsolate ? deriveSuggestedScopedDir(p, existingDirs) : '';
+
+    items.push({
+      id: `official-slug-collision:${p.scope}:${p.dir}`,
+      type: 'official-slug-collision',
+      severity: 'warning',
+      officialSlug: matchedSlug,
+      titleZh: `插件 "${p.dir}" 命中官方 Marketplace 保留名 "${matchedSlug}"`,
+      titleEn: `Plugin "${p.dir}" matches official Marketplace slug "${matchedSlug}"`,
+      summaryZh: `"${matchedSlug}" 属于 Antigravity 官方/合作插件市场保留标识（共 ${officialSlugs.size} 项），同名第三方插件可能与官方插件冲突或相互遮蔽。`,
+      summaryEn: `"${matchedSlug}" is reserved by Antigravity's official/partner Plugin Marketplace (${officialSlugs.size} reserved slugs); a third-party copy with this name may collide with or shadow the official plugin.`,
+      detailZh: canIsolate
+        ? `建议通过一键「隔离重命名」迁移至命名空间目录 "${suggestedDir}"，避免后续安装官方 "${matchedSlug}" 插件时发生覆盖。`
+        : `该插件位于 ${scopeLabelZh(p.scope)}，建议重命名 plugin.json.name 及目录以避免与官方 "${matchedSlug}" 插件冲突。`,
+      detailEn: canIsolate
+        ? `Use "Isolate & rename" to move this copy to scoped directory "${suggestedDir}" so it coexists safely with the official "${matchedSlug}" plugin.`
+        : `This plugin is in ${p.scope} scope; rename plugin.json.name and its directory to avoid shadowing the official "${matchedSlug}" plugin.`,
+      winner: null,
+      shadowed: [],
+      affectedPlugins: [
+        {
+          dir: p.dir,
+          name: p.name,
+          scope: p.scope,
+          path: p.path,
+        },
+      ],
+      paths: [p.path],
+      fixAction: canIsolate
+        ? {
+            type: 'isolate-rename',
+            targetDir: p.dir,
+            suggestedDir,
+            labelZh: `隔离重命名为 ${suggestedDir}`,
+            labelEn: `Isolate & rename to ${suggestedDir}`,
+          }
+        : null,
     });
   }
 

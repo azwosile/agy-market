@@ -7,6 +7,7 @@ import {
   PLUGIN_VERSION,
   formatBadgeLabel,
 } from '../shared/constants.mjs';
+import { formatReviewReasonList } from '../shared/activation.mjs';
 import { sortCatalogPlugins } from '../shared/ranking.mjs';
 import { compareSemver, isNewerVersion, stripLeadingV } from '../shared/semver.mjs';
 import { BRAND_LOGO_SVG, badgeIcon, icon } from './icons.mjs';
@@ -124,6 +125,12 @@ const CONFLICT_LAYER_META = Object.freeze({
     en: 'Host Enhancement Overlap',
     descZh: `检测多个启用插件同时使用 ${ASAR_LABEL} 或 CDP 界面增强`,
     descEn: `Detects >=2 active plugins sharing ${ASAR_LABEL} or CDP skins`,
+  },
+  'official-slug-collision': {
+    zh: '官方保留名防撞',
+    en: 'Official Slug Collision',
+    descZh: '检测第三方插件是否命中 Antigravity 官方 Marketplace 保留标识',
+    descEn: 'Detects third-party plugins colliding with Antigravity official Marketplace reserved slugs',
   },
 });
 
@@ -784,13 +791,15 @@ function resolveActivationInfo(sourceObj, capabilitiesFallback = {}, { operation
     };
   }
   if (operation !== 'uninstall' && operation !== 'disable' && reviewReasons.length > 0) {
+    const labelsZh = formatReviewReasonList(reviewReasons, 'zh');
+    const labelsEn = formatReviewReasonList(reviewReasons, 'en');
     return {
       level: 'needs-review',
       needsHostReview: true,
       reviewReasons,
       customizationUri: custUri,
-      reasonZh: `该插件声明了需宿主确认的配置或权限，Antigravity 将先在 Plugins > Installed（${custUri}）中等待你审核启用`,
-      reasonEn: `This plugin declares setup variables or permissions; Antigravity holds it in Plugins > Installed (${custUri}) until you review and enable it`,
+      reasonZh: `该插件声明了 ${labelsZh}，Antigravity 将先在 Plugins > Installed（${custUri}）中等待你审核启用`,
+      reasonEn: `This plugin declares ${labelsEn}; Antigravity holds it in Plugins > Installed (${custUri}) until you review and enable it`,
     };
   }
   if (
@@ -3689,10 +3698,24 @@ function renderLogoHtml(iconUrl, name, { sizeClass = '', isSelf = false } = {}) 
   `;
 }
 
+function splitCardTitleTail(text) {
+  const str = String(text || '');
+  if (!str) return { head: '', tail: '' };
+  if (typeof Intl?.Segmenter === 'function') {
+    const segs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(str)].map((s) => s.segment);
+    const tail = segs.pop() || '';
+    return { head: segs.join(''), tail };
+  }
+  const chars = Array.from(str);
+  const tail = chars.pop() || '';
+  return { head: chars.join(''), tail };
+}
+
 function renderCardTitleHtml(title, repoUrl) {
   const safeTitle = String(title || '').trim() || 'Plugin';
   if (isSafeHttpUrl(repoUrl)) {
-    return `<a class="card-title-link" href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="${escapeHtml(t(`打开 GitHub 仓库：${safeTitle}`, `Open GitHub repository: ${safeTitle}`))}">${escapeHtml(safeTitle)}<span class="title-ext-ico" aria-hidden="true">${icon('arrowUpRight', 12)}</span></a>`;
+    const { head, tail } = splitCardTitleTail(safeTitle);
+    return `<a class="card-title-link" href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" data-stop-card="1" title="${escapeHtml(t(`打开 GitHub 仓库：${safeTitle}`, `Open GitHub repository: ${safeTitle}`))}">${escapeHtml(head)}<span class="title-ext-tail">${escapeHtml(tail)}<span class="title-ext-ico" aria-hidden="true">${icon('arrowUpRight', 12)}</span></span></a>`;
   }
   return `<span class="card-title-text" title="${escapeHtml(safeTitle)}">${escapeHtml(safeTitle)}</span>`;
 }
@@ -6378,8 +6401,8 @@ function renderDetailDrawer() {
           <div class="review-gate-head">${icon('shield', 13)}<span>${escapeHtml(t('Antigravity 宿主审核 / 配置提示', 'Antigravity Host Review & Setup Note'))}</span></div>
           <div>${escapeHtml(
             t(
-              `本插件声明了 ${drawerReviewReasons.join(', ')}。安装后 Antigravity 会将其暂留待审核状态，请前往 Plugins (Customizations) > Installed（${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}）填写参数或确认权限后启用。`,
-              `Declares ${drawerReviewReasons.join(', ')}. Antigravity holds it for host setup/review after install — open Plugins (Customizations) > Installed (${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}) to review and enable it.`,
+              `本插件声明了 ${formatReviewReasonList(drawerReviewReasons, 'zh')}。安装后 Antigravity 会将其暂留待审核状态，请前往 Plugins (Customizations) > Installed（${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}）填写参数或确认权限后启用。`,
+              `Declares ${formatReviewReasonList(drawerReviewReasons, 'en')}. Antigravity holds it for host setup/review after install — open Plugins (Customizations) > Installed (${installedDir ? `customization://${installedDir}` : 'customization://<dir>'}) to review and enable it.`,
             ),
           )}</div>
         </div>`
@@ -6570,7 +6593,7 @@ function renderDetailDrawer() {
         ${
           Array.isArray(cap.reviewReasons) && cap.reviewReasons.length > 0
             ? `<span class="muted">${escapeHtml(t('宿主审核项', 'Host Review'))}</span>
-               <span class="mono">${escapeHtml(cap.reviewReasons.join(', '))}</span>`
+               <span>${escapeHtml(formatReviewReasonList(cap.reviewReasons, loc))}</span>`
             : ''
         }
         ${

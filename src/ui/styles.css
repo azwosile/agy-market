@@ -2977,6 +2977,12 @@ html[data-theme="light"] .fav-btn.is-favorited {
   transition: color var(--m-dur-fast) var(--m-ease-out);
 }
 
+.card-title-link .title-ext-tail {
+  display: inline;
+  white-space: nowrap;
+  word-break: normal;
+}
+
 .card-title-link .title-ext-ico {
   display: inline-flex;
   align-items: center;

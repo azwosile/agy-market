@@ -36,6 +36,7 @@ import {
   SELF_REPO_URL,
   toScopedPluginName,
 } from '../shared/constants.mjs';
+import { OFFICIAL_MARKETPLACE_REPO_OWNERS, OFFICIAL_MARKETPLACE_SLUGS } from '../shared/official-slugs.mjs';
 import {
   resolveAntigravityConfigDir,
   resolveDisabledPluginsDir,
@@ -572,7 +573,7 @@ export function checkPrebuiltWarnings(scopedFiles) {
     try {
       parsed = parseJsonc(buf.toString('utf8'));
     } catch {
-      warnings.push(`Sidecar "${sidecarId}" 的 sidecar.json 无法解析，请检查格式。`);
+      warnings.push(`Sidebar 面板 "${sidecarId}" 的 sidecar.json 无法解析，请检查格式。`);
       continue;
     }
     if (!parsed || typeof parsed !== 'object') continue;
@@ -598,7 +599,7 @@ export function checkPrebuiltWarnings(scopedFiles) {
         scriptEntryExists = scriptCandidates.some((c) => scopedFiles.has(c));
         if (!scriptEntryExists) {
           warnings.push(
-            `Sidecar "${sidecarId}" 声明的后端脚本入口 "${firstScriptArg}" 未在归档中找到，可能需要使用 Release 预构建包或本地构建。`,
+            `Sidebar 面板 "${sidecarId}" 声明的后端脚本入口 "${firstScriptArg}" 未在归档中找到，可能需要使用 Release 预构建包或本地构建。`,
           );
         }
       }
@@ -616,7 +617,7 @@ export function checkPrebuiltWarnings(scopedFiles) {
       const htmlCandidates = [`sidecars/${sidecarId}/${cleanView}`, cleanView];
       if (!htmlCandidates.some((c) => scopedFiles.has(c))) {
         warnings.push(
-          `Sidecar "${sidecarId}" 声明的静态界面 "${view.path}" 未在归档中找到，建议优先使用作者发布的 Release 预构建压缩包。`,
+          `Sidebar 面板 "${sidecarId}" 声明的静态界面 "${view.path}" 未在归档中找到，建议优先使用作者发布的 Release 预构建压缩包。`,
         );
       }
     }
@@ -2622,6 +2623,24 @@ export async function inspectGithubPluginUrl({
   const esc = getUpdateEscalation(probePlugin, preflight);
   const componentWarnings = collectComponentWarnings(components, canonicalName, inventory);
 
+  const isOfficialMarketplaceOwner = OFFICIAL_MARKETPLACE_REPO_OWNERS.has(
+    String(effectiveResolution.owner || parsed.owner || '').trim().toLowerCase(),
+  );
+  const canonicalNameLower = String(canonicalName || '').trim().toLowerCase();
+  const officialSlugCollision =
+    !isOfficialMarketplaceOwner && OFFICIAL_MARKETPLACE_SLUGS.has(canonicalNameLower)
+      ? {
+          slug: canonicalNameLower,
+          recommendedInstallMode: 'isolate',
+          scopedFallbackName: scopedName,
+          messageZh: `插件名称 "${canonicalNameLower}" 命中 Antigravity 官方 Marketplace 保留标识，可能与官方插件重名冲突；建议选择隔离安装（--isolate，目录名 "${scopedName}"）。`,
+          messageEn: `Plugin name "${canonicalNameLower}" matches an Antigravity official Marketplace reserved slug and may shadow the official plugin; scoped isolation (--isolate as "${scopedName}") is recommended.`,
+        }
+      : null;
+  if (officialSlugCollision) {
+    componentWarnings.push(officialSlugCollision.messageZh);
+  }
+
   // Cross-check active catalog for gentle notice if already listed
   const normRepo = normalizeRepoUrl(effectiveResolution.repoUrl);
   const matchedCatalog = (Array.isArray(catalogPlugins) ? catalogPlugins : []).find((cp) => {
@@ -2684,7 +2703,9 @@ export async function inspectGithubPluginUrl({
   }
 
   const defaultInstallMode =
-    preflight.action === 'conflict-prompt' || isForeignSelfCollision ? 'isolate' : 'native';
+    preflight.action === 'conflict-prompt' || isForeignSelfCollision || Boolean(officialSlugCollision)
+      ? 'isolate'
+      : 'native';
 
   const pluginInfo = {
     id: syntheticId,
@@ -2747,6 +2768,8 @@ export async function inspectGithubPluginUrl({
       canReplace,
       replacementKey,
       isForeignSelfCollision,
+      isOfficialSlugCollision: Boolean(officialSlugCollision),
+      officialSlugCollision,
       choices: preflight.choices || (canReplace ? ['isolate', 'replace'] : ['isolate']),
     },
     escalation: {

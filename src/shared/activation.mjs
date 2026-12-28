@@ -14,14 +14,16 @@ const RELOAD_PANE_BADGES = new Set([
   'lifecycle-hooks',
 ]);
 
-const REVIEW_REASON_LABELS = Object.freeze({
+export const REVIEW_REASON_LABELS = Object.freeze({
   'mcp-variables': { zh: 'MCP 配置/凭证变量', en: 'MCP credential variables' },
-  'sidecar-permissions': { zh: 'Sidecar 代理预授权权限', en: 'Sidecar agent permissions' },
-  'sidecar-arguments': { zh: 'Sidecar 启动参数', en: 'Sidecar setup arguments' },
+  'sidecar-permissions': { zh: 'Sidebar 面板代理预授权权限', en: 'Sidebar Panel agent permissions' },
+  'sidecar-arguments': { zh: 'Sidebar 面板启动参数', en: 'Sidebar Panel setup arguments' },
+  'local-hooks': { zh: '本地生命周期钩子 (hooks.json)', en: 'Local lifecycle hooks (hooks.json)' },
 });
 
-function formatReviewReasonList(reviewReasons, locale = 'zh') {
-  return reviewReasons
+export function formatReviewReasonList(reviewReasons, locale = 'zh') {
+  const list = Array.isArray(reviewReasons) ? reviewReasons : [];
+  return list
     .map((key) => REVIEW_REASON_LABELS[key]?.[locale] || key)
     .join(locale === 'en' ? ', ' : '、');
 }
@@ -150,8 +152,8 @@ export function classifyActivationRequirement(capabilities = {}, runtime = {}) {
   }
 
   // 1.5 Host Review / Credential Setup Gate (`needs-review`)
-  // Antigravity App v2.40+/v2.42+ holds plugins with MCP variables or Sidecar permissions/arguments
-  // for user review in Plugins > Installed without AGY Market injecting `disabled: true`.
+  // Antigravity App v2.40+/v2.42+ holds plugins with MCP variables, Sidebar Panel permissions/arguments,
+  // or local lifecycle hooks for user review in Plugins > Installed without AGY Market injecting `disabled: true`.
   if (!isUninstall && rt.action !== 'disable' && reviewReasons.length > 0) {
     const labelsZh = formatReviewReasonList(reviewReasons, 'zh');
     const labelsEn = formatReviewReasonList(reviewReasons, 'en');

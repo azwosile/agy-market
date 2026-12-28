@@ -150,7 +150,7 @@ function cleanPluginIndex(data) {
     } catch { return false; }
     const lists = [p.taxonomy?.categories, p.taxonomy?.tags, p.taxonomy?.platforms, p.capabilities?.badges,
       p.capabilities?.mcpServers, p.capabilities?.mcpRemoteDomains, p.capabilities?.hookEvents,
-      p.capabilities?.hostEnhancementKind, p.distribution?.preservePaths];
+      p.capabilities?.hostEnhancementKind, p.capabilities?.reviewReasons, p.distribution?.preservePaths];
     return lists.every(list => list == null || (Array.isArray(list) && list.every(item => typeof item === 'string')));
   });
   if (plugins.length === data.plugins.length) return data;
