@@ -74,7 +74,113 @@ export const GENERIC_MCP_SERVER_KEYS = new Set([
 
 export { OFFICIAL_MARKETPLACE_SLUGS };
 
-function isOfficialMarketplacePlugin(plugin) {
+const HOST_OFFICIAL_MARKETPLACES = Object.freeze([
+  'antigravity-plugins-official',
+  'antigravity-plugins-partners',
+]);
+const HOST_OFFICIAL_MARKETPLACE_SET = new Set(HOST_OFFICIAL_MARKETPLACES);
+
+function isSafePathSegment(seg) {
+  return Boolean(seg) && seg !== '.' && seg !== '..' && !/[/\\\x00]/.test(seg);
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!existsSync(filePath)) return null;
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readCachedManifestMeta(versionDir) {
+  for (const rel of ['plugin.json', join('.antigravity-plugin', 'plugin.json')]) {
+    const manifest = readJsonSafe(join(versionDir, rel));
+    if (!manifest) continue;
+    const rawRepo =
+      typeof manifest.repository === 'string'
+        ? manifest.repository
+        : typeof manifest.repository?.url === 'string'
+          ? manifest.repository.url
+          : '';
+    return {
+      name: String(manifest.name || '').trim().toLowerCase(),
+      version: String(manifest.version || '').trim(),
+      repositoryUrl: rawRepo ? normalizeRepoUrl(rawRepo) : '',
+    };
+  }
+  return null;
+}
+
+function loadHostMarketplaceProvenance(configDir) {
+  const syncEntries = new Map();
+  if (!configDir) {
+    return { syncEntries, marketplacesCacheDir: '' };
+  }
+
+  const syncState = readJsonSafe(join(configDir, 'remote_plugin_sync_state.json'));
+  if (syncState?.plugins && typeof syncState.plugins === 'object' && !Array.isArray(syncState.plugins)) {
+    for (const [slug, entry] of Object.entries(syncState.plugins)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const marketplace = String(entry.marketplace || '').trim();
+      if (!HOST_OFFICIAL_MARKETPLACE_SET.has(marketplace)) continue;
+      const catalogId = String(entry.catalogId || '').trim();
+      if (catalogId && !catalogId.startsWith(`${marketplace}/plugin/`)) continue;
+      const key = String(slug || '').trim().toLowerCase();
+      if (!key) continue;
+      const versions = new Set();
+      for (const v of [entry.version, entry.remoteVersion]) {
+        const trimmed = String(v || '').trim();
+        if (trimmed) versions.add(trimmed);
+      }
+      if (versions.size > 0) syncEntries.set(key, versions);
+    }
+  }
+
+  const marketplacesCacheDir = join(dirname(resolve(configDir)), 'antigravity', 'cache', 'marketplaces');
+  return { syncEntries, marketplacesCacheDir };
+}
+
+function matchesHostMarketplaceProvenance(plugin, provenance) {
+  if (!plugin || !provenance || plugin.scope !== 'global' || plugin.receipt) return false;
+  const version = String(plugin.version || '').trim();
+  if (!isSafePathSegment(version)) return false;
+
+  const dirKey = String(plugin.dir || '').trim().toLowerCase();
+  const nameKey = String(plugin.name || '').trim().toLowerCase();
+  const candidateKeys = [...new Set([nameKey, dirKey].filter(isSafePathSegment))];
+  if (candidateKeys.length === 0) return false;
+
+  // 1. Check host-owned `<configDir>/remote_plugin_sync_state.json`
+  for (const key of candidateKeys) {
+    const syncVersions = provenance.syncEntries.get(key);
+    if (syncVersions && syncVersions.has(version)) {
+      return true;
+    }
+  }
+
+  // 2. Check host-owned `<geminiDir>/antigravity/cache/marketplaces/<official|partners>/plugins/<slug>/<version>/`
+  const cacheRoot = provenance.marketplacesCacheDir;
+  if (!cacheRoot || !existsSync(cacheRoot)) return false;
+
+  const installedRepo = plugin.repositoryUrl ? normalizeRepoUrl(plugin.repositoryUrl) : '';
+  for (const marketplace of HOST_OFFICIAL_MARKETPLACES) {
+    for (const key of candidateKeys) {
+      const versionDir = join(cacheRoot, marketplace, 'plugins', key, version);
+      const cached = readCachedManifestMeta(versionDir);
+      if (!cached) continue;
+      if (cached.version !== version) continue;
+      if (cached.name && nameKey && cached.name !== nameKey) continue;
+      if (cached.repositoryUrl !== installedRepo) continue;
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isOfficialMarketplacePlugin(plugin, provenance = null) {
   if (!plugin || typeof plugin !== 'object') return false;
   if (plugin.scope === 'builtin' || plugin.scope === 'official' || plugin.scope === 'marketplace') {
     return true;
@@ -85,6 +191,9 @@ function isOfficialMarketplacePlugin(plugin) {
     if (m && OFFICIAL_MARKETPLACE_REPO_OWNERS.has(m[1].toLowerCase())) {
       return true;
     }
+  }
+  if (matchesHostMarketplaceProvenance(plugin, provenance)) {
+    return true;
   }
   return false;
 }
@@ -734,8 +843,9 @@ export function scanLocalConflicts({
   // ------------------------------------------------------------------------
   const officialSlugs =
     officialMarketplaceSlugs instanceof Set ? officialMarketplaceSlugs : OFFICIAL_MARKETPLACE_SLUGS;
+  const hostMarketplaceProvenance = loadHostMarketplaceProvenance(resolvedConfigDir);
   for (const p of activePlugins) {
-    if (isOfficialMarketplacePlugin(p)) continue;
+    if (isOfficialMarketplacePlugin(p, hostMarketplaceProvenance)) continue;
     const nameLower = String(p.name || '').trim().toLowerCase();
     const dirLower = String(p.dir || '').trim().toLowerCase();
     const matchedSlug = officialSlugs.has(nameLower)
